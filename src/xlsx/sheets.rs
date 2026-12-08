@@ -9,6 +9,7 @@ use zgx::input::{EventPhase, InputEvent, Key, PointerButton};
 use zgx::reactive::Signal;
 
 use crate::app::{App, options, visible_sheets};
+use crate::controls::{button, menu_item};
 use crate::icons::Icon;
 use crate::theme;
 use crate::ui::icon_button;
