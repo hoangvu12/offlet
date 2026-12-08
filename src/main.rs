@@ -6,6 +6,11 @@ mod icons;
 mod recent;
 mod register;
 mod theme;
+mod pptx {
+    pub mod deck;
+    pub mod paint;
+    pub mod view;
+}
 mod ui;
 mod xlsx {
     pub mod find;

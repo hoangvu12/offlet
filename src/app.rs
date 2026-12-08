@@ -13,6 +13,7 @@ use zgx::widgets::Ui;
 use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, PromptLevel, PromptOptions, PromptResponse, TaskSpawner, WindowHandle};
 
 use crate::format::Format;
+use crate::pptx::deck::{Deck, read_deck};
 use crate::recent::{self, Recent};
 use crate::xlsx::find::Find;
 
@@ -63,6 +64,8 @@ pub struct Doc {
 pub struct Nodes {
     pub grid: Option<NodeHandle>,
     pub editor: Option<NodeHandle>,
+    pub stage: Option<NodeHandle>,
+    pub thumbs: Vec<NodeHandle>,
     pub platform: Option<Rc<PlatformService>>,
 }
 
@@ -87,9 +90,14 @@ pub struct App {
     pub input: Signal<String>,
     pub viewport: Rc<Cell<(f32, f32)>>,
     pub nodes: Rc<RefCell<Nodes>>,
+    pub deck: Rc<RefCell<Option<Deck>>>,
+    pub slide: Signal<usize>,
+    pub slide_count: Signal<usize>,
+    pub presenting: Signal<bool>,
+    pub show_ended: Signal<bool>,
     load_generation: Rc<Cell<u64>>,
     back: Rc<Cell<Page>>,
-    window: WindowHandle,
+    pub window: WindowHandle,
     dialogs: FileDialogs,
     tasks: TaskSpawner,
 }
@@ -98,7 +106,7 @@ pub fn options() -> CalculationOptions {
     CalculationOptions::default()
 }
 
-fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
@@ -167,6 +175,11 @@ impl App {
             input: ui.signal(String::new()),
             viewport: Rc::new(Cell::new((0., 0.))),
             nodes: Rc::new(RefCell::new(Nodes::default())),
+            deck: Rc::new(RefCell::new(None)),
+            slide: ui.signal(0),
+            slide_count: ui.signal(0),
+            presenting: ui.signal(false),
+            show_ended: ui.signal(false),
             load_generation: Rc::new(Cell::new(0)),
             back: Rc::new(Cell::new(Page::Start)),
             window,
@@ -179,11 +192,11 @@ impl App {
         SheetId(self.sheet.get())
     }
 
-    fn touch(&self) {
+    pub fn touch(&self) {
         self.revision.set(self.revision.get().wrapping_add(1));
     }
 
-    fn show_title(&self) {
+    pub fn show_title(&self) {
         let name = self.file_name.get();
         let title = if name.is_empty() { "Offlet".to_string() } else { format!("{name} - Offlet") };
         self.window.set_title(title);
@@ -206,6 +219,7 @@ impl App {
         let name = file_name(&path);
         match Format::of(&path) {
             Some(Format::Xlsx) => self.load(path, read_workbook, App::show),
+            Some(Format::Pptx) => self.load(path, read_deck, App::show_deck),
             Some(format) => self.fail(coming_soon(&name, format)),
             None => self.fail(unsupported(&name, &path)),
         }

@@ -76,7 +76,12 @@ fn title_bar(app: &App) -> View {
             if dirty.get() { Styles::new().visible() } else { Styles::new().invisible() }
         })
     };
+    let present_visible = {
+        let page = app.page.clone();
+        move || (page.get() == Page::Viewer(Format::Pptx)).then_some(())
+    };
     let app_for_save = app.clone();
+    let app_for_present = app.clone();
     column()
         .w_full()
         .child(
@@ -95,6 +100,10 @@ fn title_bar(app: &App) -> View {
                 .child(div().child_when(save_visible, move |_, _| {
                     let app = app_for_save.clone();
                     ghost("Save", Icon::Save).on_click(move || app.save())
+                }))
+                .child(div().child_when(present_visible, move |_, _| {
+                    let app = app_for_present.clone();
+                    ghost("Present", Icon::Presentation).on_click(move || app.present(0)).tooltip("Present from the first slide (F5)")
                 }))
                 .child(row().grow().min_w(0.).justify_center().items_center().gap(6.).child(title).child(dot)),
         )
@@ -419,11 +428,6 @@ fn bottom_bar(app: &App) -> View {
         let notice = app.notice.clone();
         move || notice.get()
     };
-    let zoom_label = {
-        let zoom = app.zoom.clone();
-        text_signal(move || format!("{:.0}%", zoom.get() * 100.)).text_size(12.).text_color(theme::ink())
-    };
-    let (out, inn) = (app.clone(), app.clone());
     column()
         .w_full()
         .child(div().w_full().h(1.).bg(theme::hairline()))
@@ -436,15 +440,22 @@ fn bottom_bar(app: &App) -> View {
                 .pr(9.)
                 .child(tab_strip(tabs))
                 .child_when(notice, |message, _| text(message).text_size(12.).text_color(theme::danger()).truncate().px(16.))
-                .child(
-                    row()
-                        .items_center()
-                        .gap(2.)
-                        .child(icon_button("Zoom out", Icon::Minus, 28.).on_click(move || out.set_zoom(out.zoom.get() - 0.1)))
-                        .child(row().w(48.).justify_center().child(zoom_label))
-                        .child(icon_button("Zoom in", Icon::Plus, 28.).on_click(move || inn.set_zoom(inn.zoom.get() + 0.1))),
-                ),
+                .child(zoom_controls(app)),
         )
+}
+
+pub fn zoom_controls(app: &App) -> View {
+    let zoom_label = {
+        let zoom = app.zoom.clone();
+        text_signal(move || format!("{:.0}%", zoom.get() * 100.)).text_size(12.).text_color(theme::ink())
+    };
+    let (out, inn) = (app.clone(), app.clone());
+    row()
+        .items_center()
+        .gap(2.)
+        .child(icon_button("Zoom out", Icon::Minus, 28.).on_click(move || out.set_zoom(out.zoom.get() - 0.1)))
+        .child(row().w(48.).justify_center().child(zoom_label))
+        .child(icon_button("Zoom in", Icon::Plus, 28.).on_click(move || inn.set_zoom(inn.zoom.get() + 0.1)))
 }
 
 fn viewer(app: &App, themes: Rc<Themes>) -> View {
@@ -467,6 +478,12 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             return;
         }
         let InputEvent::KeyDown { key, modifiers, .. } = &e.event else { return };
+        let slides = app.page.get() == Page::Viewer(Format::Pptx);
+        if slides && crate::pptx::view::keys(&app, key, modifiers) {
+            e.prevent_default();
+            e.stop_propagation();
+            return;
+        }
         if !modifiers.control {
             return;
         }
@@ -485,9 +502,9 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             (_, "c") if viewer && !editing => { app.copy(); true }
             (_, "x") if viewer && !editing => { app.copy(); app.clear_selection(); true }
             (_, "v") if viewer && !editing => { app.paste(); true }
-            (_, "=" | "+") if viewer && modifiers.alt => { app.set_zoom(app.zoom.get() + 0.1); true }
-            (_, "-") if viewer && modifiers.alt => { app.set_zoom(app.zoom.get() - 0.1); true }
-            (_, "0") if viewer => { app.set_zoom(1.); true }
+            (_, "=" | "+") if (viewer && modifiers.alt) || slides => { app.set_zoom(app.zoom.get() + 0.1); true }
+            (_, "-") if (viewer && modifiers.alt) || slides => { app.set_zoom(app.zoom.get() - 0.1); true }
+            (_, "0") if viewer || slides => { app.set_zoom(1.); true }
             (Key::PageDown, _) if viewer => { app.step_sheet(1); true }
             (Key::PageUp, _) if viewer => { app.step_sheet(-1); true }
             _ => false,
@@ -511,6 +528,11 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
         move || problem.get().filter(|_| matches!(page.get(), Page::Viewer(_)))
     };
     let platform_nodes = app.nodes.clone();
+    let not_presenting = {
+        let presenting = app.presenting.clone();
+        move || (!presenting.get()).then_some(())
+    };
+    let bar_app = app.clone();
     column()
         .w_full()
         .h_full()
@@ -522,12 +544,13 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
             platform_nodes.borrow_mut().platform = cx.try_service::<PlatformService>();
             div()
         }))
-        .child(title_bar(app))
+        .child(div().w_full().child_when(not_presenting, move |_, _| title_bar(&bar_app)))
         .child(div().w_full().child_when(viewer_problem, move |p, _| div().w_full().p(8.).bg(theme::chrome()).child(banner(&banner_app, p))))
         .child(div().grow().min_h(0.).w_full().child(switch(page, move |page, _| match page {
             Page::Start => start(&body_app),
             Page::Loading => loading(&body_app),
             Page::Viewer(Format::Xlsx) => viewer(&body_app, themes.clone()),
+            Page::Viewer(Format::Pptx) => crate::pptx::view::viewer(&body_app, themes.clone()),
             Page::Viewer(_) => start(&body_app),
         })))
 }

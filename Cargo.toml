@@ -9,9 +9,11 @@ repository = "https://github.com/hoangvu12/offlet"
 [dependencies]
 zgx = "0.2.1"
 zgx-desktop = "0.2.1"
+zgx-gpu = "0.2.1"
 betteroffice-xlsx = { version = "0.6.0", default-features = false }
 betteroffice-xlsx-render = "0.6.0"
 winreg = "0.56.0"
+betteroffice-pptx = { version = "0.6.0", default-features = false, features = ["fonts", "fonts-latin"] }
 
 [profile.release]
 strip = true
