@@ -9,7 +9,7 @@ use zgx::scene::Rect;
 use zgx::text_layout::{FontFamily, FontStyle};
 use zgx::theme::Themes;
 
-use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, cell_name, column_name, columns, rows, track_at};
+use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, column_name, columns, rows, track_at};
 use super::paint::paint;
 use crate::app::App;
 use crate::theme::{self, Palette, color};
@@ -183,6 +183,7 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                     (Some(r), Some(c)) => {
                         app.select(r, c, extend);
                         if e.click_count() == 2 {
+                            e.prevent_default();
                             app.begin_edit(None);
                             return;
                         }
@@ -342,7 +343,7 @@ fn editor(app: &App) -> View {
             let editing = app.editing.get();
             let (row, col) = app.selection.get().cell;
             match cell_box(&app, row, col).filter(|_| editing) {
-                Some((x, y, w, h)) => Styles::new().left(x - 1.).top(y - 1.).min_w(w + 1.).h(h + 1.).visible(),
+                Some((x, y, w, h)) => Styles::new().left(x - 1.).top(y - 1.).w(w + 1.).h(h + 1.).visible(),
                 None => Styles::new().left(-10_000.).top(0.).w(10.).h(10.).invisible(),
             }
         }
@@ -351,7 +352,7 @@ fn editor(app: &App) -> View {
         let app = app.clone();
         move || Styles::new().text_size(14.67 * app.zoom.get())
     };
-    text_input(cell_name(0, 0), app.input.clone())
+    text_input("Cell editor", app.input.clone())
         .absolute()
         .px(3.)
         .bg(rgb(0xFFFFFF))
