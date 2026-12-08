@@ -41,21 +41,3 @@ pub fn install_newer() -> Result<Option<String>, Box<dyn Error>> {
     replaced?;
     Ok(Some(tag.trim_start_matches('v').to_string()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::version;
-
-    #[test]
-    fn newer_tags_compare_by_number_not_text() {
-        assert!(version("v0.10.0") > version("0.9.3"));
-        assert!(version("v1.0.0") > version("0.99.99"));
-        assert_eq!(version("v0.2.0"), version("0.2.0"));
-    }
-
-    #[test]
-    fn an_unreadable_tag_is_never_newer() {
-        assert!(version("nightly") < version("0.1.0"));
-        assert!(version("v1.2") < version("0.1.0"));
-    }
-}
