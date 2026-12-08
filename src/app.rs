@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use betteroffice_xlsx::{
-    CalculationOptions, CellInput, CellRef, SheetId, Workbook, XlsxExportOptions, XlsxExportScope, XlsxSheetVisibility,
+    CalculationOptions, CellInput, CellRef, MutationResult, SheetId, Workbook, XlsxExportOptions, XlsxExportScope,
+    XlsxSheetVisibility,
 };
 use zgx::platform::PlatformService;
 use zgx::compose::NodeHandle;
@@ -91,7 +92,7 @@ pub struct App {
     tasks: TaskSpawner,
 }
 
-fn options() -> CalculationOptions {
+pub fn options() -> CalculationOptions {
     CalculationOptions::default()
 }
 
@@ -432,18 +433,25 @@ impl App {
     }
 
     fn apply_inputs(&self, edits: &[CellInput]) {
+        self.mutate("Couldn't change those cells", |wb, sheet| wb.edit_cells(sheet, edits, options()));
+    }
+
+    pub fn mutate(&self, failure: &str, change: impl FnOnce(&mut Workbook, SheetId) -> betteroffice_xlsx::Result<MutationResult>) -> bool {
         let sheet = self.sheet_id();
-        let result = self.doc.borrow_mut().as_mut().map(|d| d.wb.edit_cells(sheet, edits, options()));
+        let result = self.doc.borrow_mut().as_mut().map(|d| change(&mut d.wb, sheet));
         match result {
             Some(Ok(r)) if r.applied => {
                 self.dirty.set(true);
+                self.notice.set(None);
                 self.touch();
                 self.load_input();
+                true
             }
             Some(Err(e)) => {
-                self.notice.set(Some(format!("Couldn't change those cells: {e}")));
+                self.notice.set(Some(format!("{failure}: {e}")));
+                false
             }
-            _ => {}
+            _ => false,
         }
     }
 

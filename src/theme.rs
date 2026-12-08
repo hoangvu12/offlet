@@ -75,7 +75,8 @@ fn json(p: &Palette, name: &str, kind: &str) -> String {
     "accent": {accent}, "accent.text": {on_accent}, "danger": {danger}, "focus.ring": {accent},
     "input.bg": {paper}, "font.sans": "Segoe UI",
     "offlet.paper": {paper}, "offlet.chrome": {chrome}, "offlet.hairline": {hairline},
-    "offlet.ink": {ink}, "offlet.muted": {muted}, "offlet.accent": {accent}, "offlet.on-accent": {on_accent},
+    "offlet.ink": {ink}, "offlet.muted": {muted}, "offlet.accent": {accent}, "offlet.accent-soft": {accent_soft},
+    "offlet.on-accent": {on_accent},
     "offlet.unsaved": {unsaved}, "offlet.danger": {danger}, "offlet.danger-soft": {danger_soft},
     "offlet.hover": {hover}, "offlet.press": {press}
   }}
@@ -86,6 +87,7 @@ fn json(p: &Palette, name: &str, kind: &str) -> String {
         ink = h(p.ink),
         muted = h(p.muted),
         accent = h(p.accent),
+        accent_soft = h(p.accent_soft),
         on_accent = h(p.on_accent),
         unsaved = h(p.unsaved),
         danger = h(p.danger),
@@ -115,6 +117,7 @@ pub fn hairline() -> TokenId { token("offlet.hairline") }
 pub fn ink() -> TokenId { token("offlet.ink") }
 pub fn muted() -> TokenId { token("offlet.muted") }
 pub fn accent() -> TokenId { token("offlet.accent") }
+pub fn accent_soft() -> TokenId { token("offlet.accent-soft") }
 pub fn on_accent() -> TokenId { token("offlet.on-accent") }
 pub fn unsaved() -> TokenId { token("offlet.unsaved") }
 pub fn danger() -> TokenId { token("offlet.danger") }

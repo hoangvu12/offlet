@@ -8,9 +8,11 @@ mod register;
 mod theme;
 mod ui;
 mod xlsx {
+    pub mod format;
     pub mod geometry;
     pub mod grid;
     pub mod paint;
+    pub mod toolbar;
 }
 
 use std::path::PathBuf;

@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use betteroffice_xlsx::{CellRef, GridMeta, SheetId, Viewport};
+use betteroffice_xlsx::{CellRef, GridMeta, SheetId, StyleProperty, Viewport};
 use zgx::canvas::{CanvasText, Path, Stroke, TextAnchor, TextBaseline};
 use zgx::compose::prelude::*;
 use zgx::input::{EventPhase, InputEvent, Key, PointerButton};
@@ -258,6 +258,13 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                         app.reveal(row, 0);
                         true
                     }
+                    Key::Character(ref c) if modifiers.control => match c.to_lowercase().as_str() {
+                        "b" => { app.toggle(StyleProperty::Bold); true }
+                        "i" => { app.toggle(StyleProperty::Italic); true }
+                        "u" => { app.toggle_underline(); true }
+                        "5" => { app.toggle(StyleProperty::Strikethrough); true }
+                        _ => false,
+                    },
                     Key::Function(2) => { app.begin_edit(None); true }
                     Key::Delete | Key::Backspace => {
                         if key == Key::Backspace && app.selection.get().is_single() {
