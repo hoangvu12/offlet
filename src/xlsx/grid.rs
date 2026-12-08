@@ -68,33 +68,39 @@ fn headers(canvas: &mut Canvas, grid: &GridMeta, size: (f32, f32), p: &Palette, 
     let (w, h) = size;
     canvas.fill(Path::rectangle(Rect::new(HEAD_W, 0., w - HEAD_W, HEAD_H)), color(p.header_cell));
     canvas.fill(Path::rectangle(Rect::new(0., HEAD_H, HEAD_W, h - HEAD_H)), color(p.header_cell));
+    let frozen_x = HEAD_W + grid.divider_x.unwrap_or(0.);
     for t in columns(grid) {
         let x = HEAD_W + t.start;
-        if x + t.size < HEAD_W || x > w {
+        let left = if t.index < grid.frozen_cols.unwrap_or(0) { x.max(HEAD_W) } else { x.max(frozen_x) };
+        let right = (x + t.size).min(w);
+        if right <= left {
             continue;
         }
         let on = t.index >= cols_on.0 && t.index <= cols_on.1;
         if on {
-            canvas.fill(Path::rectangle(Rect::new(x.max(HEAD_W), 0., (x + t.size).min(w) - x.max(HEAD_W), HEAD_H)), color(p.header_cell_active));
+            canvas.fill(Path::rectangle(Rect::new(left, 0., right - left, HEAD_H)), color(p.header_cell_active));
         }
-        if t.size > 14. {
+        if right - left > 14. {
             let fg = color(if on { p.accent } else { p.muted });
-            canvas.text(ui_text(column_name(t.index), x + t.size / 2., 4., 12., fg, on, TextAnchor::Center));
+            canvas.text(ui_text(column_name(t.index), (left + right) / 2., 4., 12., fg, on, TextAnchor::Center));
         }
         hairline(canvas, (x + t.size - 0.5, 0.), (x + t.size - 0.5, HEAD_H), color(p.hairline));
     }
+    let frozen_y = HEAD_H + grid.divider_y.unwrap_or(0.);
     for t in rows(grid) {
         let y = HEAD_H + t.start;
-        if y + t.size < HEAD_H || y > h {
+        let top = if t.index < grid.frozen_rows.unwrap_or(0) { y.max(HEAD_H) } else { y.max(frozen_y) };
+        let bottom = (y + t.size).min(h);
+        if bottom <= top {
             continue;
         }
         let on = t.index >= rows_on.0 && t.index <= rows_on.1;
         if on {
-            canvas.fill(Path::rectangle(Rect::new(0., y.max(HEAD_H), HEAD_W, (y + t.size).min(h) - y.max(HEAD_H))), color(p.header_cell_active));
+            canvas.fill(Path::rectangle(Rect::new(0., top, HEAD_W, bottom - top)), color(p.header_cell_active));
         }
-        if t.size > 10. {
+        if bottom - top > 10. {
             let fg = color(if on { p.accent } else { p.muted });
-            canvas.text(ui_text((t.index + 1).to_string(), HEAD_W / 2., y + (t.size - 16.) / 2., 12., fg, on, TextAnchor::Center));
+            canvas.text(ui_text((t.index + 1).to_string(), HEAD_W / 2., (top + bottom - 16.) / 2., 12., fg, on, TextAnchor::Center));
         }
         hairline(canvas, (0., y + t.size - 0.5), (HEAD_W, y + t.size - 0.5), color(p.hairline));
     }
