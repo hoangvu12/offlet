@@ -19,6 +19,7 @@ use crate::pdf;
 use crate::recent::{self, Recent};
 use crate::xlsx::clipboard::Copied;
 use crate::xlsx::find::Find;
+use crate::xlsx::panes::{Views, views};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
@@ -62,6 +63,7 @@ pub struct Doc {
     pub wb: Workbook,
     pub path: PathBuf,
     pub copied: Option<Copied>,
+    pub views: Views,
 }
 
 #[derive(Default)]
@@ -126,8 +128,9 @@ fn unsupported(name: &str, path: &Path) -> Problem {
     Problem { title: format!("{name} isn't a file Offlet can open"), body, locked: false }
 }
 
-fn read_workbook(bytes: &[u8], name: &str) -> Result<Workbook, Problem> {
-    Workbook::open_recalculated(bytes, options()).map_err(|e| open_problem(name, &e))
+fn read_workbook(bytes: &[u8], name: &str) -> Result<(Workbook, Views), Problem> {
+    let wb = Workbook::open_recalculated(bytes, options()).map_err(|e| open_problem(name, &e))?;
+    Ok((wb, views(bytes)))
 }
 
 fn open_problem(name: &str, error: &betteroffice_xlsx::Error) -> Problem {
@@ -262,16 +265,16 @@ impl App {
         self.page.set(self.back.get());
     }
 
-    fn show(&self, wb: Workbook, path: PathBuf) {
+    fn show(&self, (wb, views): (Workbook, Views), path: PathBuf) {
         let active = wb.active_sheet();
         let info = wb.sheet_info_for(active).ok();
         self.tabs.set(info.as_ref().map(|i| visible_sheets(&wb, &i.sheet_names)).unwrap_or_default());
-        self.scroll.set(info.as_ref().map_or((0., 0.), |i| (i.initial_scroll_x, i.initial_scroll_y)));
         self.file_name.set(file_name(&path));
         self.recents.set(recent::remember(&path));
         *self.reader.borrow_mut() = None;
-        *self.doc.borrow_mut() = Some(Doc { wb, path, copied: None });
+        *self.doc.borrow_mut() = Some(Doc { wb, path, copied: None, views });
         self.sheet.set(active.0);
+        self.reset_scroll();
         self.selection.set(Selection::at(0, 0));
         self.editing.set(false);
         self.dirty.set(false);
@@ -331,9 +334,8 @@ impl App {
         if self.editing.get() {
             self.commit_edit(None);
         }
-        let info = self.doc.borrow().as_ref().and_then(|d| d.wb.sheet_info_for(SheetId(index)).ok());
         self.sheet.set(index);
-        self.scroll.set(info.map_or((0., 0.), |i| (i.initial_scroll_x, i.initial_scroll_y)));
+        self.reset_scroll();
         self.selection.set(Selection::at(0, 0));
         self.load_input();
         self.touch();
@@ -412,22 +414,8 @@ impl App {
         let (vw, vh) = (vw / zoom, vh / zoom);
         let doc = self.doc.borrow();
         let Some(doc) = doc.as_ref() else { return };
-        let sheet = self.sheet_id();
-        let (Ok(rect), Ok(info)) = (doc.wb.cell_rect(sheet, CellRef::new(row, col)), doc.wb.sheet_info_for(sheet)) else { return };
-        let frozen_x = doc.wb.cell_rect(sheet, CellRef::new(0, info.frozen_cols)).map_or(0., |r| r.x);
-        let frozen_y = doc.wb.cell_rect(sheet, CellRef::new(info.frozen_rows, 0)).map_or(0., |r| r.y);
-        let (mut sx, mut sy) = self.scroll.get();
-        if col >= info.frozen_cols {
-            let x = rect.x - frozen_x;
-            let room = vw - frozen_x;
-            if x < sx { sx = x } else if x + rect.w > sx + room { sx = x + rect.w - room }
-        }
-        if row >= info.frozen_rows {
-            let y = rect.y - frozen_y;
-            let room = vh - frozen_y;
-            if y < sy { sy = y } else if y + rect.h > sy + room { sy = y + rect.h - room }
-        }
-        self.scroll.set((sx.max(0.), sy.max(0.)));
+        let (Ok(rect), Some(panes)) = (doc.wb.cell_rect(self.sheet_id(), CellRef::new(row, col)), self.panes(doc)) else { return };
+        self.scroll.set((panes.cols.revealed(col, rect.x, rect.w, vw), panes.rows.revealed(row, rect.y, rect.h, vh)));
     }
 
     pub fn scroll_by(&self, dx: f32, dy: f32) {

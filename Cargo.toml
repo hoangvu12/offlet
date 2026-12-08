@@ -19,6 +19,8 @@ betteroffice-pptx = { version = "0.6.0", default-features = false, features = ["
 hayro = "0.10.0"
 betteroffice-docx = { version = "0.6.0", default-features = false, features = ["raster", "fonts-latin", "fonts-intl"] }
 png = "0.18"
+quick-xml = "0.41"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

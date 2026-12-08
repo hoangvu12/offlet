@@ -80,8 +80,14 @@ impl App {
             return;
         }
         let keep = if index == self.sheet.get() { Some(name.clone()) } else { self.sheet_name() };
-        let op = Op::RenameSheet { sheet: SheetId(index), name };
+        let old = self.tabs.with(|tabs| tabs.iter().find(|t| t.0 == index).map(|t| t.1.clone()));
+        let op = Op::RenameSheet { sheet: SheetId(index), name: name.clone() };
         if self.mutate("Couldn't rename the sheet", |wb, _| wb.apply_ops(vec![op], options())) {
+            if let Some(doc) = self.doc.borrow_mut().as_mut()
+                && let Some(view) = old.and_then(|old| doc.views.get(&old).copied())
+            {
+                doc.views.insert(name, view);
+            }
             self.refresh_tabs(keep);
         }
     }
