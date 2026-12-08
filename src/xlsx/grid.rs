@@ -4,6 +4,8 @@ use std::rc::Rc;
 use betteroffice_xlsx::{CellRef, GridMeta, SheetId, StyleProperty, Viewport};
 use zgx::canvas::{CanvasText, Path, Stroke, TextAnchor, TextBaseline};
 use zgx::compose::prelude::*;
+use zgx::cursor::Cursor;
+use zgx::reactive::Signal;
 use zgx::input::{EventPhase, InputEvent, Key, PointerButton};
 use zgx::scene::Rect;
 use zgx::text_layout::{FontFamily, FontStyle};
@@ -13,6 +15,7 @@ use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W
 use super::find::{Mode, find_panel};
 use super::paint::paint;
 use super::menus::grid_menu;
+use super::resize::{Edge, edge_at};
 use super::structure::Axis;
 use crate::app::{App, Selection};
 use crate::theme::{self, Palette, color};
@@ -164,13 +167,34 @@ fn selected(s: Selection, row: Option<u32>, col: Option<u32>) -> bool {
     within(row, (r0, r1), LAST_ROW) && within(col, (c0, c1), LAST_COL)
 }
 
+fn guide(canvas: &mut Canvas, edge: Edge, size: (f32, f32), p: &Palette) {
+    let (from, to) = match edge.axis {
+        Axis::Cols => ((edge.end - 0.5, 0.), (edge.end - 0.5, size.1)),
+        Axis::Rows => ((0., edge.end - 0.5), (size.0, edge.end - 0.5)),
+    };
+    hairline(canvas, from, to, color(p.accent));
+}
+
+fn cursor(axis: Axis) -> Cursor {
+    match axis {
+        Axis::Cols => Cursor::ColResize,
+        Axis::Rows => Cursor::RowResize,
+    }
+}
+
 pub fn grid(app: &App, themes: Rc<Themes>) -> View {
+    let app = app.clone();
+    component(move |cx| sheet_grid(&app, themes.clone(), cx.state(None), cx.state(None)))
+}
+
+fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizing: Signal<Option<Edge>>) -> View {
     let shown: Rc<RefCell<Option<GridMeta>>> = Rc::default();
     let bounds: Rc<Cell<Rect>> = Rc::new(Cell::new(Rect::new(0., 0., 0., 0.)));
     let dragging = Rc::new(Cell::new(false));
+    let grab: Rc<Cell<Option<(Edge, f32)>>> = Rc::default();
 
     let draw = {
-        let (app, shown) = (app.clone(), shown.clone());
+        let (app, shown, resizing) = (app.clone(), shown.clone(), resizing.clone());
         move |(w, h): (f32, f32)| {
             app.revision.get();
             let sheet = app.sheet.get();
@@ -194,6 +218,9 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
             selection(&mut canvas, &app, (w, h), &palette);
             let s = app.selection.get();
             headers(&mut canvas, &list.grid, (w, h), &palette, s.rows(), s.cols());
+            if let Some(edge) = resizing.get() {
+                guide(&mut canvas, edge, (w, h), &palette);
+            }
             *shown.borrow_mut() = Some(list.grid);
             canvas
         }
@@ -212,6 +239,14 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
         }
     };
 
+    let edge = {
+        let (shown, bounds) = (shown.clone(), bounds.clone());
+        move |x: f32, y: f32| {
+            let b = bounds.get();
+            shown.borrow().as_ref().and_then(|grid| edge_at(grid, x - b.x, y - b.y))
+        }
+    };
+
     let menu = {
         let (app, hit) = (app.clone(), hit.clone());
         move |at: &zgx::compose::ContextMenuEvent| {
@@ -227,8 +262,42 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
     };
 
     let events = {
-        let app = app.clone();
+        let (app, hover, resizing) = (app.clone(), hover.clone(), resizing.clone());
         move |e: &mut zgx::input::EventContext| match e.event.clone() {
+            InputEvent::PointerDown { x, y, button: PointerButton::Primary } if let Some(found) = edge(x, y) => {
+                if app.editing.get() {
+                    app.commit_edit(None);
+                }
+                e.prevent_default();
+                if e.click_count() == 2 {
+                    app.resize(found, true);
+                    return;
+                }
+                grab.set(Some((found, if found.axis == Axis::Cols { x } else { y })));
+                resizing.set(Some(found));
+                e.focus();
+                e.capture_pointer();
+            }
+            InputEvent::PointerMove { x, y } if let Some((from, start)) = grab.get() => {
+                let at = if from.axis == Axis::Cols { x } else { y };
+                resizing.set(Some(from.dragged(at - start)));
+            }
+            InputEvent::PointerUp { .. } if let Some((from, _)) = grab.take() => {
+                e.release_pointer();
+                if let Some(to) = resizing.get().filter(|to| *to != from) {
+                    app.resize(to, false);
+                }
+                resizing.set(None);
+            }
+            InputEvent::PointerMove { x, y } if !dragging.get() => {
+                let over = edge(x, y).map(|found| found.axis);
+                if hover.get() != over {
+                    hover.set(over);
+                }
+            }
+            InputEvent::PointerLeave if hover.get().is_some() => {
+                hover.set(None);
+            }
             InputEvent::PointerDown { x, y, button: PointerButton::Primary } => {
                 let Some((row, col)) = hit(x, y) else { return };
                 if app.editing.get() {
@@ -327,6 +396,10 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
         .h_full()
         .focusable(true)
         .context_menu(menu)
+        .reactive_style(move || match resizing.get().map(|found| found.axis).or(hover.get()) {
+            Some(axis) => Styles::new().cursor(cursor(axis)),
+            None => Styles::new(),
+        })
         .on_mount({
             let app = app.clone();
             move |handle| app.nodes.borrow_mut().grid = Some(handle)
