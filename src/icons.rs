@@ -19,6 +19,21 @@ pub enum Icon {
     Plus,
     Lock,
     Alert,
+    ChevronDown,
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
+    Baseline,
+    PaintBucket,
+    Borders,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignTop,
+    AlignMiddle,
+    AlignBottom,
+    WrapText,
 }
 
 fn body(icon: Icon) -> &'static str {
@@ -37,6 +52,21 @@ fn body(icon: Icon) -> &'static str {
         Icon::Plus => r#"<path d="M5 12h14M12 5v14"/>"#,
         Icon::Lock => r#"<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#,
         Icon::Alert => r#"<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>"#,
+        Icon::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+        Icon::Bold => r#"<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>"#,
+        Icon::Italic => r#"<line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/>"#,
+        Icon::Underline => r#"<path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/>"#,
+        Icon::Strikethrough => r#"<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/>"#,
+        Icon::Baseline => r#"<path d="M4 20h16"/><path d="m6 16 6-12 6 12"/><path d="M8 12h8"/>"#,
+        Icon::PaintBucket => r#"<path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"/><path d="m5 2 5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/>"#,
+        Icon::Borders => r#"<path d="M12 3v18"/><path d="M3 12h18"/><rect x="3" y="3" width="18" height="18" rx="2"/>"#,
+        Icon::AlignLeft => r#"<path d="M15 12H3"/><path d="M17 18H3"/><path d="M21 6H3"/>"#,
+        Icon::AlignCenter => r#"<path d="M17 12H7"/><path d="M19 18H5"/><path d="M21 6H3"/>"#,
+        Icon::AlignRight => r#"<path d="M21 12H9"/><path d="M21 18H7"/><path d="M21 6H3"/>"#,
+        Icon::AlignTop => r#"<rect width="14" height="6" x="5" y="16" rx="2"/><rect width="10" height="6" x="7" y="6" rx="2"/><path d="M2 2h20"/>"#,
+        Icon::AlignMiddle => r#"<rect width="14" height="6" x="5" y="16" rx="2"/><rect width="10" height="6" x="7" y="2" rx="2"/><path d="M2 12h20"/>"#,
+        Icon::AlignBottom => r#"<rect width="14" height="6" x="5" y="12" rx="2"/><rect width="10" height="6" x="7" y="2" rx="2"/><path d="M2 22h20"/>"#,
+        Icon::WrapText => r#"<path d="m16 16-2 2 2 2"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><path d="M3 18h7"/><path d="M3 6h18"/>"#,
     }
 }
 

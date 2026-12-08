@@ -12,6 +12,7 @@ use crate::icons::{Icon, icon};
 use crate::theme;
 use crate::xlsx::geometry::cell_name;
 use crate::xlsx::grid::{editor_keys, grid};
+use crate::xlsx::toolbar::toolbar;
 
 const CAPTION_BUTTONS: f32 = 138.;
 
@@ -450,6 +451,7 @@ fn viewer(app: &App, themes: Rc<Themes>) -> View {
     column()
         .w_full()
         .h_full()
+        .child(toolbar(app))
         .child(formula_bar(app))
         .child(div().grow().min_h(0.).w_full().child(grid(app, themes)))
         .child(bottom_bar(app))
