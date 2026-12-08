@@ -29,25 +29,25 @@ pub struct Problem {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Selection {
-    pub anchor: (u32, u32),
-    pub active: (u32, u32),
+    pub cell: (u32, u32),
+    pub extent: (u32, u32),
 }
 
 impl Selection {
     pub fn at(row: u32, col: u32) -> Self {
-        Self { anchor: (row, col), active: (row, col) }
+        Self { cell: (row, col), extent: (row, col) }
     }
 
     pub fn rows(&self) -> (u32, u32) {
-        (self.anchor.0.min(self.active.0), self.anchor.0.max(self.active.0))
+        (self.cell.0.min(self.extent.0), self.cell.0.max(self.extent.0))
     }
 
     pub fn cols(&self) -> (u32, u32) {
-        (self.anchor.1.min(self.active.1), self.anchor.1.max(self.active.1))
+        (self.cell.1.min(self.extent.1), self.cell.1.max(self.extent.1))
     }
 
     pub fn is_single(&self) -> bool {
-        self.anchor == self.active
+        self.cell == self.extent
     }
 }
 
@@ -244,7 +244,7 @@ impl App {
     }
 
     pub fn load_input(&self) {
-        let (row, col) = self.selection.get().active;
+        let (row, col) = self.selection.get().cell;
         let text = self.doc.borrow().as_ref().and_then(|d| d.wb.cell(self.sheet_id(), CellRef::new(row, col)).ok()).map_or_else(String::new, |cell| {
             if cell.is_formula && !cell.input.starts_with('=') { format!("={}", cell.input) } else { cell.input }
         });
@@ -298,7 +298,7 @@ impl App {
     }
 
     pub fn commit_edit(&self, then_move: Option<(i32, i32)>) {
-        let (row, col) = self.selection.get().active;
+        let (row, col) = self.selection.get().cell;
         let text = self.input.get();
         let outcome = self.doc.borrow_mut().as_mut().map(|d| d.wb.edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
         self.editing.set(false);
@@ -324,16 +324,17 @@ impl App {
 
     pub fn select(&self, row: u32, col: u32, extend: bool) {
         let mut selection = self.selection.get();
-        selection.active = (row, col);
+        selection.extent = (row, col);
         if !extend {
-            selection.anchor = (row, col);
+            selection.cell = (row, col);
         }
         self.selection.set(selection);
         self.load_input();
     }
 
     pub fn move_by(&self, dr: i32, dc: i32, extend: bool) {
-        let (row, col) = self.selection.get().active;
+        let selection = self.selection.get();
+        let (row, col) = if extend { selection.extent } else { selection.cell };
         let row = (row as i64 + dr as i64).clamp(0, 1_048_575) as u32;
         let col = (col as i64 + dc as i64).clamp(0, 16_383) as u32;
         self.select(row, col, extend);
@@ -433,7 +434,7 @@ impl App {
 
     pub fn paste(&self) {
         let Some(text) = self.nodes.borrow().platform.clone().and_then(|p| p.0.clipboard_text()) else { return };
-        let (row, col) = self.selection.get().active;
+        let (row, col) = self.selection.get().cell;
         let edits: Vec<CellInput> = text
             .trim_end_matches(['\r', '\n'])
             .split('\n')

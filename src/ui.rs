@@ -296,7 +296,7 @@ fn formula_bar(app: &App) -> View {
             let s = selection.get();
             let (r0, r1) = s.rows();
             let (c0, c1) = s.cols();
-            if s.is_single() { cell_name(s.active.0, s.active.1) } else { format!("{}:{}", cell_name(r0, c0), cell_name(r1, c1)) }
+            if s.is_single() { cell_name(s.cell.0, s.cell.1) } else { format!("{}:{}", cell_name(r0, c0), cell_name(r1, c1)) }
         })
         .text_size(13.)
         .font_weight(600)

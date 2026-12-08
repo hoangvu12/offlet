@@ -115,7 +115,7 @@ fn selection(canvas: &mut Canvas, app: &App, size: (f32, f32), p: &Palette) {
     if app.editing.get() {
         return;
     }
-    if let Some(cell) = cell_box(app, s.active.0, s.active.1)
+    if let Some(cell) = cell_box(app, s.cell.0, s.cell.1)
         && let Some(r) = cut((cell.0 - 1., cell.1 - 1., cell.2 + 1., cell.3 + 1.), w, h)
     {
         canvas.stroke(Path::rectangle(r), accent, Stroke { width: 2., ..Default::default() });
@@ -191,9 +191,9 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                         app.select(0, c, extend);
                         app.selection.mutate(|s| {
                             if !extend {
-                                s.anchor = (0, c);
+                                s.cell = (0, c);
                             }
-                            s.active = (LAST_ROW, c);
+                            s.extent = (LAST_ROW, c);
                             true
                         });
                     }
@@ -201,14 +201,14 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                         app.select(r, 0, extend);
                         app.selection.mutate(|s| {
                             if !extend {
-                                s.anchor = (r, 0);
+                                s.cell = (r, 0);
                             }
-                            s.active = (r, LAST_COL);
+                            s.extent = (r, LAST_COL);
                             true
                         });
                     }
                     (None, None) => {
-                        app.selection.set(crate::app::Selection { anchor: (0, 0), active: (LAST_ROW, LAST_COL) });
+                        app.selection.set(crate::app::Selection { cell: (0, 0), extent: (LAST_ROW, LAST_COL) });
                     }
                 }
                 e.focus();
@@ -218,8 +218,8 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
             InputEvent::PointerMove { x, y } if dragging.get() => {
                 if let Some((Some(r), Some(c))) = hit(x, y) {
                     let s = app.selection.get();
-                    if s.active != (r, c) {
-                        app.selection.set(crate::app::Selection { anchor: s.anchor, active: (r, c) });
+                    if s.extent != (r, c) {
+                        app.selection.set(crate::app::Selection { cell: s.cell, extent: (r, c) });
                     }
                 }
             }
@@ -250,7 +250,8 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                     Key::Tab => { app.move_by(0, if shift { -1 } else { 1 }, false); true }
                     Key::Enter => { app.move_by(if shift { -1 } else { 1 }, 0, false); true }
                     Key::Home => {
-                        let (row, _) = app.selection.get().active;
+                        let s = app.selection.get();
+                        let (row, _) = if shift { s.extent } else { s.cell };
                         let row = if modifiers.control { 0 } else { row };
                         app.select(row, 0, shift);
                         app.reveal(row, 0);
@@ -339,7 +340,7 @@ fn editor(app: &App) -> View {
             app.scroll.get();
             app.zoom.get();
             let editing = app.editing.get();
-            let (row, col) = app.selection.get().active;
+            let (row, col) = app.selection.get().cell;
             match cell_box(&app, row, col).filter(|_| editing) {
                 Some((x, y, w, h)) => Styles::new().left(x - 1.).top(y - 1.).min_w(w + 1.).h(h + 1.).visible(),
                 None => Styles::new().left(-10_000.).top(0.).w(10.).h(10.).invisible(),
