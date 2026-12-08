@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use betteroffice_xlsx::{CellRange, CellRef, GridMeta, SheetId, StyleProperty, Workbook};
-use zgx::canvas::{CanvasText, Path, Stroke, TextAnchor, TextBaseline};
+use zgx::canvas::{CanvasText, FillRule, Path, Stroke, TextAnchor, TextBaseline};
 use zgx::compose::prelude::*;
 use zgx::cursor::Cursor;
 use zgx::reactive::Signal;
@@ -14,6 +14,7 @@ use zgx::theme::Themes;
 use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, column_name, columns, rows, track_at};
 use super::find::{Mode, find_panel};
 use super::menus::grid_menu;
+use super::panes::Marks;
 use super::resize::{Edge, edge_at};
 use super::structure::Axis;
 use crate::app::{App, Selection};
@@ -67,76 +68,50 @@ fn headers(canvas: &mut Canvas, grid: &GridMeta, size: (f32, f32), p: &Palette, 
     canvas.fill(Path::rectangle(Rect::new(HEAD_W, 0., w - HEAD_W, HEAD_H)), color(p.header_cell));
     canvas.fill(Path::rectangle(Rect::new(0., HEAD_H, HEAD_W, h - HEAD_H)), color(p.header_cell));
     let frozen_x = HEAD_W + grid.divider_x.unwrap_or(0.);
-    for t in columns(grid) {
-        let x = HEAD_W + t.start;
-        let left = if t.index < grid.frozen_cols.unwrap_or(0) { x.max(HEAD_W) } else { x.max(frozen_x) };
-        let right = (x + t.size).min(w);
-        if right <= left {
-            continue;
+    for (strip_from, strip_to, pinned) in [(HEAD_W, frozen_x, true), (frozen_x, w, false)] {
+        canvas.clip(Path::rectangle(Rect::new(strip_from, 0., strip_to - strip_from, HEAD_H)), FillRule::Winding);
+        for t in columns(grid).filter(|t| (t.index < grid.frozen_cols.unwrap_or(0)) == pinned) {
+            let x = HEAD_W + t.start;
+            let (left, right) = (x.max(strip_from), (x + t.size).min(strip_to));
+            if right <= left {
+                continue;
+            }
+            let on = t.index >= cols_on.0 && t.index <= cols_on.1;
+            if on {
+                canvas.fill(Path::rectangle(Rect::new(left, 0., right - left, HEAD_H)), color(p.header_cell_active));
+            }
+            if right - left > 14. {
+                let fg = color(if on { p.accent } else { p.muted });
+                canvas.text(ui_text(column_name(t.index), (left + right) / 2., 4., 12., fg, on, TextAnchor::Center));
+            }
+            hairline(canvas, (x + t.size - 0.5, 0.), (x + t.size - 0.5, HEAD_H), color(p.hairline));
         }
-        let on = t.index >= cols_on.0 && t.index <= cols_on.1;
-        if on {
-            canvas.fill(Path::rectangle(Rect::new(left, 0., right - left, HEAD_H)), color(p.header_cell_active));
-        }
-        if right - left > 14. {
-            let fg = color(if on { p.accent } else { p.muted });
-            canvas.text(ui_text(column_name(t.index), (left + right) / 2., 4., 12., fg, on, TextAnchor::Center));
-        }
-        hairline(canvas, (x + t.size - 0.5, 0.), (x + t.size - 0.5, HEAD_H), color(p.hairline));
+        canvas.restore();
     }
     let frozen_y = HEAD_H + grid.divider_y.unwrap_or(0.);
-    for t in rows(grid) {
-        let y = HEAD_H + t.start;
-        let top = if t.index < grid.frozen_rows.unwrap_or(0) { y.max(HEAD_H) } else { y.max(frozen_y) };
-        let bottom = (y + t.size).min(h);
-        if bottom <= top {
-            continue;
+    for (strip_from, strip_to, pinned) in [(HEAD_H, frozen_y, true), (frozen_y, h, false)] {
+        canvas.clip(Path::rectangle(Rect::new(0., strip_from, HEAD_W, strip_to - strip_from)), FillRule::Winding);
+        for t in rows(grid).filter(|t| (t.index < grid.frozen_rows.unwrap_or(0)) == pinned) {
+            let y = HEAD_H + t.start;
+            let (top, bottom) = (y.max(strip_from), (y + t.size).min(strip_to));
+            if bottom <= top {
+                continue;
+            }
+            let on = t.index >= rows_on.0 && t.index <= rows_on.1;
+            if on {
+                canvas.fill(Path::rectangle(Rect::new(0., top, HEAD_W, bottom - top)), color(p.header_cell_active));
+            }
+            if bottom - top > 10. {
+                let fg = color(if on { p.accent } else { p.muted });
+                canvas.text(ui_text((t.index + 1).to_string(), HEAD_W / 2., (top + bottom - 16.) / 2., 12., fg, on, TextAnchor::Center));
+            }
+            hairline(canvas, (0., y + t.size - 0.5), (HEAD_W, y + t.size - 0.5), color(p.hairline));
         }
-        let on = t.index >= rows_on.0 && t.index <= rows_on.1;
-        if on {
-            canvas.fill(Path::rectangle(Rect::new(0., top, HEAD_W, bottom - top)), color(p.header_cell_active));
-        }
-        if bottom - top > 10. {
-            let fg = color(if on { p.accent } else { p.muted });
-            canvas.text(ui_text((t.index + 1).to_string(), HEAD_W / 2., (top + bottom - 16.) / 2., 12., fg, on, TextAnchor::Center));
-        }
-        hairline(canvas, (0., y + t.size - 0.5), (HEAD_W, y + t.size - 0.5), color(p.hairline));
+        canvas.restore();
     }
     canvas.fill(Path::rectangle(Rect::new(0., 0., HEAD_W, HEAD_H)), color(p.header_cell));
     hairline(canvas, (0., HEAD_H - 0.5), (w, HEAD_H - 0.5), color(p.hairline));
     hairline(canvas, (HEAD_W - 0.5, 0.), (HEAD_W - 0.5, h), color(p.hairline));
-}
-
-fn cut(r: (f32, f32, f32, f32), w: f32, h: f32) -> Option<Rect> {
-    let (x0, y0) = (r.0.max(HEAD_W), r.1.max(HEAD_H));
-    let (x1, y1) = ((r.0 + r.2).min(w), (r.1 + r.3).min(h));
-    (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
-}
-
-fn selection(canvas: &mut Canvas, app: &App, size: (f32, f32), p: &Palette) {
-    let (w, h) = size;
-    let s = app.selection.get();
-    let (r0, r1) = s.rows();
-    let (c0, c1) = s.cols();
-    let accent = color(p.accent);
-    if !s.is_single()
-        && let (Some(a), Some(b)) = (cell_box(app, r0, c0), cell_box(app, r1.min(r0 + 2000), c1.min(c0 + 500)))
-    {
-        let range = (a.0, a.1, b.0 + b.2 - a.0, b.1 + b.3 - a.1);
-        if let Some(r) = cut(range, w, h) {
-            let zgx::scene::Color(cr, cg, cb, _) = accent;
-            canvas.fill(Path::rectangle(r), zgx::scene::Color(cr, cg, cb, 31));
-            canvas.stroke(Path::rectangle(r), accent, Stroke { width: 1., ..Default::default() });
-        }
-    }
-    if app.editing.get() {
-        return;
-    }
-    if let Some(cell) = cell_box(app, s.cell.0, s.cell.1)
-        && let Some(r) = cut((cell.0 - 1., cell.1 - 1., cell.2 + 1., cell.3 + 1.), w, h)
-    {
-        canvas.stroke(Path::rectangle(r), accent, Stroke { width: 2., ..Default::default() });
-    }
 }
 
 fn pick(app: &App, row: Option<u32>, col: Option<u32>, extend: bool) {
@@ -223,9 +198,15 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
             canvas.fill(Path::rectangle(Rect::new(0., 0., w, h)), rgb(0xFFFFFF));
             let doc = app.doc.borrow();
             let Some(doc) = doc.as_ref() else { return canvas };
-            let Some(grid) = app.panes(doc).and_then(|panes| panes.draw(&mut canvas, (w, h), zoom)) else { return canvas };
-            selection(&mut canvas, &app, (w, h), &palette);
             let s = app.selection.get();
+            let marks = Marks {
+                rows: s.rows(),
+                cols: s.cols(),
+                range: !s.is_single(),
+                active: (!app.editing.get()).then(|| merge_at(&doc.wb, app.sheet_id(), CellRef::new(s.cell.0, s.cell.1))),
+                color: color(palette.accent),
+            };
+            let Some(grid) = app.panes(doc).and_then(|panes| panes.draw(&mut canvas, (w, h), zoom, &marks)) else { return canvas };
             headers(&mut canvas, &grid, (w, h), &palette, s.rows(), s.cols());
             if let Some(edge) = resizing.get() {
                 guide(&mut canvas, edge, (w, h), &palette);

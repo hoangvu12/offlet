@@ -420,7 +420,8 @@ impl App {
 
     pub fn scroll_by(&self, dx: f32, dy: f32) {
         let (x, y) = self.scroll.get();
-        self.scroll.set(((x + dx).max(0.), (y + dy).max(0.)));
+        let (lx, ly) = self.doc.borrow().as_ref().and_then(|doc| self.panes(doc)).map_or((0., 0.), |p| (p.cols.limit, p.rows.limit));
+        self.scroll.set(((x + dx).clamp(0., lx.max(x)), (y + dy).clamp(0., ly.max(y))));
     }
 
     pub fn set_zoom(&self, zoom: f32) {
