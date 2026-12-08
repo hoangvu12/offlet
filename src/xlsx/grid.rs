@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use betteroffice_xlsx::{CellRange, CellRef, GridMeta, SheetId, StyleProperty, Viewport, Workbook};
+use betteroffice_xlsx::{CellRange, CellRef, GridMeta, SheetId, StyleProperty, Workbook};
 use zgx::canvas::{CanvasText, Path, Stroke, TextAnchor, TextBaseline};
 use zgx::compose::prelude::*;
 use zgx::cursor::Cursor;
@@ -13,7 +13,6 @@ use zgx::theme::Themes;
 
 use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, column_name, columns, rows, track_at};
 use super::find::{Mode, find_panel};
-use super::paint::paint;
 use super::menus::grid_menu;
 use super::resize::{Edge, edge_at};
 use super::structure::Axis;
@@ -34,11 +33,10 @@ pub fn cell_box(app: &App, row: u32, col: u32) -> Option<(f32, f32, f32, f32)> {
     let sheet = app.sheet_id();
     let area = merge_at(wb, sheet, CellRef::new(row, col));
     let (first, last) = (wb.cell_rect(sheet, area.start).ok()?, wb.cell_rect(sheet, area.end).ok()?);
-    let info = wb.sheet_info_for(sheet).ok()?;
-    let (sx, sy) = app.scroll.get();
+    let panes = app.panes(doc.as_ref()?)?;
     let zoom = app.zoom.get();
-    let x = if area.start.col < info.frozen_cols { first.x } else { first.x - sx };
-    let y = if area.start.row < info.frozen_rows { first.y } else { first.y - sy };
+    let x = panes.cols.on_screen(area.start.col, first.x);
+    let y = panes.rows.on_screen(area.start.row, first.y);
     let (w, h) = (last.x + last.w - first.x, last.y + last.h - first.y);
     Some((HEAD_W + x * zoom, HEAD_H + y * zoom, w * zoom, h * zoom))
 }
@@ -214,8 +212,7 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
         let (app, shown, resizing) = (app.clone(), shown.clone(), resizing.clone());
         move |(w, h): (f32, f32)| {
             app.revision.get();
-            let sheet = app.sheet.get();
-            let (sx, sy) = app.scroll.get();
+            app.sheet.get();
             let zoom = app.zoom.get();
             app.selection.get();
             app.editing.get();
@@ -226,19 +223,14 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
             canvas.fill(Path::rectangle(Rect::new(0., 0., w, h)), rgb(0xFFFFFF));
             let doc = app.doc.borrow();
             let Some(doc) = doc.as_ref() else { return canvas };
-            let viewport = Viewport { x: sx, y: sy, width: (w - HEAD_W) / zoom, height: (h - HEAD_H) / zoom };
-            let Ok(mut list) = doc.wb.display_list_for(SheetId(sheet), &viewport) else { return canvas };
-            if zoom != 1. {
-                list = xlsx_render::scaled(list, zoom);
-            }
-            paint(&mut canvas, &list.commands, HEAD_W, HEAD_H);
+            let Some(grid) = app.panes(doc).and_then(|panes| panes.draw(&mut canvas, (w, h), zoom)) else { return canvas };
             selection(&mut canvas, &app, (w, h), &palette);
             let s = app.selection.get();
-            headers(&mut canvas, &list.grid, (w, h), &palette, s.rows(), s.cols());
+            headers(&mut canvas, &grid, (w, h), &palette, s.rows(), s.cols());
             if let Some(edge) = resizing.get() {
                 guide(&mut canvas, edge, (w, h), &palette);
             }
-            *shown.borrow_mut() = Some(list.grid);
+            *shown.borrow_mut() = Some(grid);
             canvas
         }
     };

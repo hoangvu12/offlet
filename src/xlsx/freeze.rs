@@ -19,13 +19,14 @@ impl App {
 
     pub fn freeze(&self, how: Freeze) {
         let (row, col) = self.selection.get().cell;
+        let view = self.doc.borrow().as_ref().map_or(CellRef::new(0, 0), |doc| self.sheet_view(doc));
         let (rows, cols) = match how {
-            Freeze::Selection => (row, col),
+            Freeze::Selection => (row.saturating_sub(view.row), col.saturating_sub(view.col)),
             Freeze::TopRow => (1, 0),
             Freeze::FirstColumn => (0, 1),
             Freeze::Off => (0, 0),
         };
-        let pane = (rows > 0 || cols > 0).then(|| FreezePane::new(rows, cols, CellRef::new(rows, cols)));
+        let pane = (rows > 0 || cols > 0).then(|| FreezePane::new(rows, cols, CellRef::new(view.row + rows, view.col + cols)));
         if self.mutate("Couldn't freeze panes", |wb, sheet| wb.apply_ops(vec![Op::SetFreezePane { sheet, pane }], options())) {
             self.scroll.set((0., 0.));
         }
