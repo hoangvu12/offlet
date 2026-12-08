@@ -5,16 +5,17 @@ use betteroffice_xlsx::{
 
 use crate::app::{App, options};
 
-const MAX_FORMAT_CELLS: u64 = 100_000;
+pub(crate) const MAX_FORMAT_CELLS: u64 = 100_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Formatting {
     pub shared: SelectionFormatting,
     pub underline: bool,
     pub horizontal: Option<HorizontalAlignment>,
+    pub merged: bool,
 }
 
-fn cell_count(range: CellRange) -> u64 {
+pub(crate) fn cell_count(range: CellRange) -> u64 {
     u64::from(range.end.row - range.start.row + 1) * u64::from(range.end.col - range.start.col + 1)
 }
 
@@ -29,7 +30,7 @@ pub(crate) fn bounded(wb: &Workbook, sheet: betteroffice_xlsx::SheetId, range: C
 }
 
 impl App {
-    fn selected_range(&self) -> CellRange {
+    pub(crate) fn selected_range(&self) -> CellRange {
         let s = self.selection.get();
         let (r0, r1) = s.rows();
         let (c0, c1) = s.cols();
@@ -46,6 +47,7 @@ impl App {
         let aligned = !formats.is_empty() && formats.iter().all(|f| f.alignment.h.is_some());
         Formatting {
             horizontal: shared.horizontal_alignment.filter(|_| aligned),
+            merged: !wb.merged_ranges(sheet, range).unwrap_or_default().is_empty(),
             underline: !formats.is_empty() && formats.iter().all(|f| f.font.underline != RunUnderline::None),
             shared,
         }

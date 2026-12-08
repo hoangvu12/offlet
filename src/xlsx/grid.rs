@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use betteroffice_xlsx::{CellRef, GridMeta, SheetId, StyleProperty, Viewport};
+use betteroffice_xlsx::{CellRange, CellRef, GridMeta, SheetId, StyleProperty, Viewport, Workbook};
 use zgx::canvas::{CanvasText, Path, Stroke, TextAnchor, TextBaseline};
 use zgx::compose::prelude::*;
 use zgx::cursor::Cursor;
@@ -23,17 +23,24 @@ use crate::theme::{self, Palette, color};
 pub const LAST_ROW: u32 = 1_048_575;
 pub const LAST_COL: u32 = 16_383;
 
+fn merge_at(wb: &Workbook, sheet: SheetId, at: CellRef) -> CellRange {
+    let alone = CellRange::new(at, at);
+    wb.merged_ranges(sheet, alone).ok().and_then(|m| m.into_iter().next()).unwrap_or(alone)
+}
+
 pub fn cell_box(app: &App, row: u32, col: u32) -> Option<(f32, f32, f32, f32)> {
     let doc = app.doc.borrow();
     let wb = &doc.as_ref()?.wb;
     let sheet = app.sheet_id();
-    let rect = wb.cell_rect(sheet, CellRef::new(row, col)).ok()?;
+    let area = merge_at(wb, sheet, CellRef::new(row, col));
+    let (first, last) = (wb.cell_rect(sheet, area.start).ok()?, wb.cell_rect(sheet, area.end).ok()?);
     let info = wb.sheet_info_for(sheet).ok()?;
     let (sx, sy) = app.scroll.get();
     let zoom = app.zoom.get();
-    let x = if col < info.frozen_cols { rect.x } else { rect.x - sx };
-    let y = if row < info.frozen_rows { rect.y } else { rect.y - sy };
-    Some((HEAD_W + x * zoom, HEAD_H + y * zoom, rect.w * zoom, rect.h * zoom))
+    let x = if area.start.col < info.frozen_cols { first.x } else { first.x - sx };
+    let y = if area.start.row < info.frozen_rows { first.y } else { first.y - sy };
+    let (w, h) = (last.x + last.w - first.x, last.y + last.h - first.y);
+    Some((HEAD_W + x * zoom, HEAD_H + y * zoom, w * zoom, h * zoom))
 }
 
 fn ui_text(text: String, x: f32, y: f32, size: f32, color: zgx::scene::Color, bold: bool, anchor: TextAnchor) -> CanvasText {
@@ -130,7 +137,11 @@ fn selection(canvas: &mut Canvas, app: &App, size: (f32, f32), p: &Palette) {
 
 fn pick(app: &App, row: Option<u32>, col: Option<u32>, extend: bool) {
     match (row, col) {
-        (Some(r), Some(c)) => app.select(r, c, extend),
+        (Some(r), Some(c)) if extend => app.select(r, c, true),
+        (Some(r), Some(c)) => {
+            let anchor = app.doc.borrow().as_ref().map_or(CellRef::new(r, c), |d| merge_at(&d.wb, app.sheet_id(), CellRef::new(r, c)).start);
+            app.select(anchor.row, anchor.col, false);
+        }
         (None, Some(c)) => {
             app.select(0, c, extend);
             app.selection.mutate(|s| {

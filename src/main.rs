@@ -21,6 +21,7 @@ mod xlsx {
     pub mod grid;
     pub mod html;
     pub mod menus;
+    pub mod merge;
     pub mod paint;
     pub mod resize;
     pub mod structure;

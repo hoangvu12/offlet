@@ -8,6 +8,7 @@ use zgx::scene::Color;
 use zgx::theme::Themed;
 
 use super::format::Formatting;
+use super::merge::Merge;
 use super::paint::hex;
 use crate::app::App;
 use crate::icons::{Icon, icon};
@@ -298,6 +299,44 @@ fn color_panel(
         .child(grid)
 }
 
+fn merge_tools(app: &App, fmt: &Signal<Formatting>) -> View {
+    let merged = {
+        let fmt = fmt.clone();
+        move || fmt.with(|f| f.merged)
+    };
+    let main = {
+        let (app, fmt) = (app.clone(), fmt.clone());
+        tool("Merge & centre", Icon::Merge, merged, move || {
+            if fmt.with_untracked(|f| f.merged) {
+                app.unmerge();
+            } else {
+                app.merge(Merge::Centre);
+            }
+        })
+    };
+    let item = |label: &str, act: fn(&App)| {
+        let app = app.clone();
+        menu_item(label).on_click(move || act(&app))
+    };
+    let trigger = button()
+        .child(div().text_color(theme::muted()).child(icon(Icon::ChevronDown, 12.)))
+        .w(16.)
+        .h(28.)
+        .p(0.)
+        .rounded(4.)
+        .bg(rgba(0))
+        .border(0.)
+        .hover(|s| s.bg(theme::hover()))
+        .active(|s| s.bg(theme::press()));
+    let items = vec![
+        item("Merge & centre", |app| app.merge(Merge::Centre)),
+        item("Merge across", |app| app.merge(Merge::Across)),
+        item("Merge cells", |app| app.merge(Merge::Cells)),
+        item("Unmerge cells", App::unmerge),
+    ];
+    row().items_center().child(main).child(picker("Merge options", trigger, items))
+}
+
 pub fn toolbar(app: &App) -> View {
     let app = app.clone();
     component(move |cx| {
@@ -385,6 +424,7 @@ pub fn toolbar(app: &App) -> View {
                     .child(valign("Middle", Icon::AlignMiddle, VerticalAlignment::Middle))
                     .child(valign("Bottom", Icon::AlignBottom, VerticalAlignment::Bottom))
                     .child(wrap)
+                    .child(merge_tools(&app, &fmt))
                     .child(divider())
                     .child(number_picker(&app, &fmt)),
             )
