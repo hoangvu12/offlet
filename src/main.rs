@@ -30,6 +30,7 @@ mod xlsx {
     pub mod merge;
     pub mod paint;
     pub mod resize;
+    pub mod sheets;
     pub mod structure;
     pub mod toolbar;
 }

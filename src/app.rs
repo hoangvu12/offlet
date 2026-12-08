@@ -440,12 +440,13 @@ impl App {
     }
 
     pub fn undo(&self, redo: bool) {
+        let keep = self.sheet_name();
         let result = self.doc.borrow_mut().as_mut().map(|d| if redo { d.wb.redo(options()) } else { d.wb.undo(options()) });
         if let Some(Ok(r)) = result
             && r.applied
         {
             self.dirty.set(true);
-            self.touch();
+            self.refresh_tabs(keep);
             self.load_input();
         }
     }
@@ -571,7 +572,7 @@ impl App {
     }
 }
 
-fn visible_sheets(wb: &Workbook, names: &[String]) -> Vec<(u32, String)> {
+pub fn visible_sheets(wb: &Workbook, names: &[String]) -> Vec<(u32, String)> {
     let options = XlsxExportOptions {
         scope: Some((0..names.len() as u32).map(|sheet| XlsxExportScope { sheet, range: Some("A1".into()) }).collect()),
         include_hidden_sheets: Some(true),

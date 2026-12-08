@@ -16,6 +16,7 @@ use crate::pdf::layout::step;
 use crate::theme;
 use crate::xlsx::geometry::cell_name;
 use crate::xlsx::grid::{editor_keys, grid};
+use crate::xlsx::sheets::sheet_tabs;
 use crate::xlsx::toolbar::toolbar;
 
 const CAPTION_BUTTONS: f32 = 138.;
@@ -385,59 +386,7 @@ fn formula_bar(app: &App) -> View {
         .child(div().w_full().h(1.).bg(theme::hairline()))
 }
 
-fn sheet_tab(app: &App, index: u32, name: String) -> View {
-    let active = {
-        let sheet = app.sheet.clone();
-        move || sheet.get() == index
-    };
-    let (weight, bar) = (active.clone(), active.clone());
-    let pick = app.clone();
-    button()
-        .child(
-            column()
-                .h_full()
-                .child(
-                    row().grow().items_center().px(14.).child(text(name).text_size(13.).reactive_style(move || {
-                        if weight() {
-                            Styles::new().font_weight(600).text_color(theme::ink())
-                        } else {
-                            Styles::new().font_weight(400).text_color(theme::muted())
-                        }
-                    })),
-                )
-                .child(div().w_full().h(2.).reactive_style(move || if bar() { Styles::new().bg(theme::accent()) } else { Styles::new().bg(rgba(0)) })),
-        )
-        .h_full()
-        .p(0.)
-        .rounded(0.)
-        .border(0.)
-        .reactive_style(move || if active() { Styles::new().bg(theme::paper()) } else { Styles::new().bg(rgba(0)) })
-        .hover(|s| s.bg(theme::hover()))
-        .on_click(move || pick.select_sheet(index))
-}
-
-fn tab_strip(tabs: View) -> View {
-    component(move |cx| {
-        let offset = cx.state(0_f32);
-        let wheel = offset.clone();
-        scroll_x(offset).h_full().grow().min_w(0.).child(tabs.flex_row().h_full()).on_event(move |e| {
-            if let InputEvent::Scroll { delta_x, delta_y, .. } = e.event
-                && delta_x == 0.
-            {
-                wheel.set((wheel.get() + delta_y).max(0.));
-            }
-        })
-    })
-}
-
 fn bottom_bar(app: &App) -> View {
-    let tabs = {
-        let (tabs, tab_app) = (app.tabs.clone(), app.clone());
-        keyed(
-            move || tabs.get(),
-            move |(i, name), _| sheet_tab(&tab_app, i, name),
-        )
-    };
     let notice = {
         let notice = app.notice.clone();
         move || notice.get()
@@ -452,7 +401,7 @@ fn bottom_bar(app: &App) -> View {
                 .bg(theme::chrome())
                 .items_center()
                 .pr(9.)
-                .child(tab_strip(tabs))
+                .child(sheet_tabs(app))
                 .child_when(notice, |message, _| text(message).text_size(12.).text_color(theme::danger()).truncate().px(16.))
                 .child(zoom_controls(app)),
         )
