@@ -22,6 +22,7 @@ pub struct Palette {
     pub danger_soft: u32,
     pub hover: u32,
     pub press: u32,
+    pub backdrop: u32,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -40,6 +41,7 @@ pub const LIGHT: Palette = Palette {
     danger_soft: 0xFEF3F2,
     hover: 0xE9EBEF,
     press: 0xDEE1E6,
+    backdrop: 0xE4E6EA,
 };
 
 pub const DARK: Palette = Palette {
@@ -58,6 +60,7 @@ pub const DARK: Palette = Palette {
     danger_soft: 0x3A1F1D,
     hover: 0x313338,
     press: 0x3A3D42,
+    backdrop: 0x141517,
 };
 
 pub fn color(value: u32) -> Color {
