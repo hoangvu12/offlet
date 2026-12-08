@@ -304,12 +304,13 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
 pub fn editor_keys(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
     let app = app.clone();
     move |e| {
-        if e.phase != EventPhase::Capture {
-            if let InputEvent::Focus = e.event
-                && !app.editing.get()
-            {
+        if let InputEvent::Focus = e.event {
+            if !app.editing.get() {
                 app.editing.set(true);
             }
+            return;
+        }
+        if e.phase == EventPhase::Bubble {
             return;
         }
         let InputEvent::KeyDown { key, modifiers, .. } = &e.event else { return };
