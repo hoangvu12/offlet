@@ -7,6 +7,7 @@ use zgx::platform::PlatformService;
 use zgx::theme::Themes;
 
 use crate::app::{App, Page, Problem};
+use crate::format::Format;
 use crate::icons::{Icon, icon};
 use crate::theme;
 use crate::xlsx::geometry::cell_name;
@@ -50,7 +51,7 @@ fn icon_button(label: &str, glyph: Icon, size: f32) -> View {
 fn title_bar(app: &App) -> View {
     let save_visible = {
         let page = app.page.clone();
-        move || (page.get() == Page::Viewer).then_some(())
+        move || (page.get() == Page::Viewer(Format::Xlsx)).then_some(())
     };
     let open = {
         let app = app.clone();
@@ -62,7 +63,7 @@ fn title_bar(app: &App) -> View {
         text_signal(move || match page.get() {
             Page::Start => "Offlet".to_string(),
             Page::Loading => loading.get(),
-            Page::Viewer => name.get(),
+            Page::Viewer(_) => name.get(),
         })
         .text_size(13.)
         .text_color(theme::ink())
@@ -162,6 +163,7 @@ fn civil(days: i64) -> (i64, usize, i64) {
 fn recent_row(app: &App, path: PathBuf, opened: u64) -> View {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let folder = path.parent().unwrap_or(&path).display().to_string();
+    let glyph = Format::of(&path).map_or(Icon::File, Format::icon);
     let target = path.clone();
     let app = app.clone();
     button()
@@ -170,7 +172,7 @@ fn recent_row(app: &App, path: PathBuf, opened: u64) -> View {
                 .w_full()
                 .items_center()
                 .gap(12.)
-                .child(div().text_color(theme::muted()).child(icon(Icon::FileSpreadsheet, 18.)))
+                .child(div().text_color(theme::muted()).child(icon(glyph, 18.)))
                 .child(
                     column()
                         .grow()
@@ -225,7 +227,13 @@ fn start(app: &App) -> View {
         .border(1.)
         .border_color(theme::hairline())
         .child(div().text_color(theme::muted()).child(icon(Icon::FileUp, 28.)))
-        .child(text("Drop an .xlsx file here").text_size(15.).text_color(theme::ink()))
+        .child(
+            column()
+                .items_center()
+                .gap(4.)
+                .child(text("Drop a file here").text_size(15.).text_color(theme::ink()))
+                .child(text("Excel, Word, PowerPoint or PDF").text_size(13.).text_color(theme::muted())),
+        )
         .child(
             button()
                 .child(
@@ -252,8 +260,12 @@ fn start(app: &App) -> View {
             column()
                 .w(520.)
                 .gap(28.)
-                .child_when(problem, move |p, _| banner(&banner_app, p))
-                .child(drop_zone)
+                .child(
+                    column()
+                        .w_full()
+                        .child(div().w_full().child_when(problem, move |p, _| div().w_full().pb(28.).child(banner(&banner_app, p))))
+                        .child(drop_zone),
+                )
                 .child_when(has_recents, move |_, _| {
                     column()
                         .w_full()
@@ -456,7 +468,7 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
         if !modifiers.control {
             return;
         }
-        let viewer = app.page.get() == Page::Viewer;
+        let viewer = app.page.get() == Page::Viewer(Format::Xlsx);
         let editing = app.editing.get();
         let character = match key {
             Key::Character(c) => c.to_lowercase(),
@@ -491,6 +503,11 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
         move || page.get()
     };
     let body_app = app.clone();
+    let banner_app = app.clone();
+    let viewer_problem = {
+        let (problem, page) = (app.problem.clone(), app.page.clone());
+        move || problem.get().filter(|_| matches!(page.get(), Page::Viewer(_)))
+    };
     let platform_nodes = app.nodes.clone();
     column()
         .w_full()
@@ -504,9 +521,11 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
             div()
         }))
         .child(title_bar(app))
+        .child(div().w_full().child_when(viewer_problem, move |p, _| div().w_full().p(8.).bg(theme::chrome()).child(banner(&banner_app, p))))
         .child(div().grow().min_h(0.).w_full().child(switch(page, move |page, _| match page {
             Page::Start => start(&body_app),
             Page::Loading => loading(&body_app),
-            Page::Viewer => viewer(&body_app, themes.clone()),
+            Page::Viewer(Format::Xlsx) => viewer(&body_app, themes.clone()),
+            Page::Viewer(_) => start(&body_app),
         })))
 }

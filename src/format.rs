@@ -1,0 +1,57 @@
+use std::path::Path;
+
+use crate::icons::Icon;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Xlsx,
+    Docx,
+    Pptx,
+    Pdf,
+}
+
+impl Format {
+    pub const ALL: [Format; 4] = [Format::Xlsx, Format::Docx, Format::Pptx, Format::Pdf];
+
+    pub fn of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        Self::ALL.into_iter().find(|format| format.extension() == extension)
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Xlsx => "xlsx",
+            Format::Docx => "docx",
+            Format::Pptx => "pptx",
+            Format::Pdf => "pdf",
+        }
+    }
+
+    pub fn kind(self) -> &'static str {
+        match self {
+            Format::Xlsx => "Excel workbook",
+            Format::Docx => "Word document",
+            Format::Pptx => "PowerPoint presentation",
+            Format::Pdf => "PDF document",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Format::Xlsx => Icon::FileSpreadsheet,
+            Format::Docx => Icon::FileText,
+            Format::Pptx => Icon::FileChartPie,
+            Format::Pdf => Icon::File,
+        }
+    }
+
+    pub fn older_kind_of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "xls" | "csv" => Some(Format::Xlsx),
+            "doc" | "rtf" => Some(Format::Docx),
+            "ppt" => Some(Format::Pptx),
+            _ => None,
+        }
+    }
+}
