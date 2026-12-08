@@ -197,8 +197,8 @@ fn border_picker(app: &App) -> View {
 
 fn swatch(color: &'static str, picked: impl Fn() -> bool + 'static, choose: impl Fn() + 'static) -> View {
     button()
-        .w(20.)
-        .h(20.)
+        .w(18.)
+        .h(18.)
         .p(0.)
         .rounded(3.)
         .bg(hex(color).unwrap_or(rgb(0)))
@@ -328,7 +328,7 @@ pub fn toolbar(app: &App) -> View {
         };
         let align = |label: &str, glyph: Icon, value: HorizontalAlignment| {
             let (app, fmt) = (app.clone(), fmt.clone());
-            let on = move || fmt.with(|f| f.shared.horizontal_alignment == Some(value));
+            let on = move || fmt.with(|f| f.horizontal == Some(value));
             tool(label, glyph, on, move || app.patch_style(StylePatch { horizontal_alignment: Some(value), ..Default::default() }))
         };
         let valign = |label: &str, glyph: Icon, value: VerticalAlignment| {

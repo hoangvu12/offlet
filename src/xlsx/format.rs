@@ -1,5 +1,5 @@
 use betteroffice_xlsx::{
-    BorderPatch, BorderPreset, CellRange, CellRef, NumberFormatMutation, RunUnderline, SelectionFormatting, StylePatch,
+    BorderPatch, BorderPreset, CellRange, CellRef, HorizontalAlignment, NumberFormatMutation, RunUnderline, SelectionFormatting, StylePatch,
     StyleProperty, Workbook,
 };
 
@@ -11,6 +11,7 @@ const MAX_FORMAT_CELLS: u64 = 100_000;
 pub struct Formatting {
     pub shared: SelectionFormatting,
     pub underline: bool,
+    pub horizontal: Option<HorizontalAlignment>,
 }
 
 fn cell_count(range: CellRange) -> u64 {
@@ -40,9 +41,13 @@ impl App {
         let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return Formatting::default() };
         let sheet = self.sheet_id();
         let range = formattable(wb, sheet, self.selected_range());
+        let shared = wb.selection_formatting(sheet, range).unwrap_or_default();
+        let formats = wb.capture_format(sheet, range).map(|c| c.formats).unwrap_or_default();
+        let aligned = !formats.is_empty() && formats.iter().all(|f| f.alignment.h.is_some());
         Formatting {
-            shared: wb.selection_formatting(sheet, range).unwrap_or_default(),
-            underline: wb.capture_format(sheet, range).is_ok_and(|c| c.formats.iter().all(|f| f.font.underline != RunUnderline::None)),
+            horizontal: shared.horizontal_alignment.filter(|_| aligned),
+            underline: !formats.is_empty() && formats.iter().all(|f| f.font.underline != RunUnderline::None),
+            shared,
         }
     }
 
