@@ -10,8 +10,9 @@ use zgx::platform::PlatformService;
 use zgx::compose::NodeHandle;
 use zgx::reactive::Signal;
 use zgx::widgets::Ui;
-use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, PromptLevel, PromptOptions, PromptResponse, TaskSpawner, WindowHandle};
+use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, PromptLevel, PromptOptions, PromptResponse, TaskSpawner, WindowHandle, WindowInfo};
 
+use crate::docx;
 use crate::format::Format;
 use crate::pptx::deck::{Deck, read_deck};
 use crate::pdf;
@@ -80,6 +81,7 @@ pub struct App {
     pub notice: Signal<Option<String>>,
     pub recents: Signal<Vec<Recent>>,
     pub doc: Rc<RefCell<Option<Doc>>>,
+    pub reader: Rc<RefCell<Option<docx::view::Reader>>>,
     pub revision: Signal<u64>,
     pub file_name: Signal<String>,
     pub dirty: Signal<bool>,
@@ -101,9 +103,10 @@ pub struct App {
     pub pdf: pdf::Viewer,
     load_generation: Rc<Cell<u64>>,
     back: Rc<Cell<Page>>,
+    pub window_info: WindowInfo,
     pub window: WindowHandle,
     dialogs: FileDialogs,
-    tasks: TaskSpawner,
+    pub tasks: TaskSpawner,
 }
 
 pub fn options() -> CalculationOptions {
@@ -123,14 +126,6 @@ fn unsupported(name: &str, path: &Path) -> Problem {
     Problem { title: format!("{name} isn't a file Offlet can open"), body, locked: false }
 }
 
-fn coming_soon(name: &str, format: Format) -> Problem {
-    Problem {
-        title: format!("{name} can't be opened yet"),
-        body: format!("Offlet doesn't show {}s yet. They're coming soon.", format.kind()),
-        locked: false,
-    }
-}
-
 fn read_workbook(bytes: &[u8], name: &str) -> Result<Workbook, Problem> {
     Workbook::open_recalculated(bytes, options()).map_err(|e| open_problem(name, &e))
 }
@@ -147,7 +142,7 @@ fn open_problem(name: &str, error: &betteroffice_xlsx::Error) -> Problem {
 }
 
 impl App {
-    pub fn new(ui: &Ui, window: WindowHandle, dialogs: FileDialogs, tasks: TaskSpawner) -> Self {
+    pub fn new(ui: &Ui, window: WindowHandle, window_info: WindowInfo, dialogs: FileDialogs, tasks: TaskSpawner) -> Self {
         Self {
             page: ui.signal(Page::Start),
             loading_name: ui.signal(String::new()),
@@ -155,6 +150,7 @@ impl App {
             notice: ui.signal(None),
             recents: ui.signal(recent::load()),
             doc: Rc::new(RefCell::new(None)),
+            reader: Rc::new(RefCell::new(None)),
             revision: ui.signal(0),
             file_name: ui.signal(String::new()),
             dirty: ui.signal(false),
@@ -176,6 +172,7 @@ impl App {
             pdf: pdf::Viewer::new(ui, tasks.clone()),
             load_generation: Rc::new(Cell::new(0)),
             back: Rc::new(Cell::new(Page::Start)),
+            window_info,
             window,
             dialogs,
             tasks,
@@ -215,7 +212,7 @@ impl App {
             Some(Format::Xlsx) => self.load(path, read_workbook, App::show),
             Some(Format::Pptx) => self.load(path, read_deck, App::show_deck),
             Some(Format::Pdf) => self.load(path, pdf::read, App::show_pdf),
-            Some(format) => self.fail(coming_soon(&name, format)),
+            Some(Format::Docx) => self.load(path, docx::view::read, docx::view::show),
             None => self.fail(unsupported(&name, &path)),
         }
     }
@@ -272,6 +269,7 @@ impl App {
         self.scroll.set(info.as_ref().map_or((0., 0.), |i| (i.initial_scroll_x, i.initial_scroll_y)));
         self.file_name.set(file_name(&path));
         self.recents.set(recent::remember(&path));
+        *self.reader.borrow_mut() = None;
         *self.doc.borrow_mut() = Some(Doc { wb, path, copied: None });
         self.sheet.set(active.0);
         self.selection.set(Selection::at(0, 0));
@@ -287,6 +285,7 @@ impl App {
 
     fn show_pdf(&self, opened: pdf::Opened, path: PathBuf) {
         *self.doc.borrow_mut() = None;
+        *self.reader.borrow_mut() = None;
         self.dirty.set(false);
         self.file_name.set(file_name(&path));
         self.recents.set(recent::remember(&path));

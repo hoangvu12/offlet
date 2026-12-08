@@ -1,6 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod docx {
+    pub mod render;
+    pub mod view;
+}
 mod format;
 mod icons;
 mod pdf;
@@ -57,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .run(move |cx| {
             theme::install(cx.ui.theme());
-            let app = app::App::new(&cx.ui, cx.window.clone(), cx.dialogs.clone(), cx.tasks.clone());
+            let app = app::App::new(&cx.ui, cx.window.clone(), cx.window_info.clone(), cx.dialogs.clone(), cx.tasks.clone());
             cx.on_close_requested({
                 let app = app.clone();
                 move || app.ask_before_close()

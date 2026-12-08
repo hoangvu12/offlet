@@ -4,6 +4,8 @@ A small, fast native app for opening and editing office files on Windows, withou
 
 Version 1 opens `.xlsx` workbooks: every sheet, with their formatting, formulas recalculated, and edits saved back without touching anything you didn't change.
 
+`.docx` documents show page by page, with headers, footers, tables and pictures as Word lays them out; they are view-only for now.
+
 It also shows `.pdf` files: every page, zoomable, with search and text you can select and copy.
 
 Built on [BetterOffice](https://github.com/openooxml/betteroffice) for reading, calculating and saving workbooks, [hayro](https://github.com/LaurenzV/hayro) for rendering PDFs, and [zgx](https://github.com/zeronsh/zgx) for the window and drawing.

@@ -7,6 +7,7 @@ use zgx::platform::PlatformService;
 use zgx::theme::Themes;
 
 use crate::app::{App, Page, Problem};
+use crate::docx;
 use crate::format::Format;
 use crate::icons::{Icon, icon};
 use crate::pdf;
@@ -501,6 +502,7 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
         }
         let viewer = app.page.get() == Page::Viewer(Format::Xlsx);
         let pdf = app.page.get() == Page::Viewer(Format::Pdf);
+        let document = app.page.get() == Page::Viewer(Format::Docx);
         let editing = app.editing.get();
         let character = match key {
             Key::Character(c) => c.to_lowercase(),
@@ -520,9 +522,9 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             (_, "c") if viewer && !editing => { app.copy(); true }
             (_, "x") if viewer && !editing => { app.copy(); app.clear_selection(); true }
             (_, "v") if viewer && !editing => { app.paste(); true }
-            (_, "=" | "+") if (viewer && modifiers.alt) || slides => { app.set_zoom(app.zoom.get() + 0.1); true }
-            (_, "-") if (viewer && modifiers.alt) || slides => { app.set_zoom(app.zoom.get() - 0.1); true }
-            (_, "0") if viewer || slides => { app.set_zoom(1.); true }
+            (_, "=" | "+") if (viewer && modifiers.alt) || slides || document => { app.set_zoom(app.zoom.get() + 0.1); true }
+            (_, "-") if (viewer && modifiers.alt) || slides || document => { app.set_zoom(app.zoom.get() - 0.1); true }
+            (_, "0") if viewer || slides || document => { app.set_zoom(1.); true }
             (Key::PageDown, _) if viewer => { app.step_sheet(1); true }
             (Key::PageUp, _) if viewer => { app.step_sheet(-1); true }
             _ => false,
@@ -570,6 +572,6 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
             Page::Viewer(Format::Xlsx) => viewer(&body_app, themes.clone()),
             Page::Viewer(Format::Pptx) => crate::pptx::view::viewer(&body_app, themes.clone()),
             Page::Viewer(Format::Pdf) => pdf::view::viewer(&body_app.pdf, themes.clone()),
-            Page::Viewer(_) => start(&body_app),
+            Page::Viewer(Format::Docx) => docx::view::viewer(&body_app, themes.clone()),
         })))
 }
