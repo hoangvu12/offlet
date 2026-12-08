@@ -485,8 +485,8 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             (_, "c") if viewer && !editing => { app.copy(); true }
             (_, "x") if viewer && !editing => { app.copy(); app.clear_selection(); true }
             (_, "v") if viewer && !editing => { app.paste(); true }
-            (_, "=" | "+") if viewer => { app.set_zoom(app.zoom.get() + 0.1); true }
-            (_, "-") if viewer => { app.set_zoom(app.zoom.get() - 0.1); true }
+            (_, "=" | "+") if viewer && modifiers.alt => { app.set_zoom(app.zoom.get() + 0.1); true }
+            (_, "-") if viewer && modifiers.alt => { app.set_zoom(app.zoom.get() - 0.1); true }
             (_, "0") if viewer => { app.set_zoom(1.); true }
             (Key::PageDown, _) if viewer => { app.step_sheet(1); true }
             (Key::PageUp, _) if viewer => { app.step_sheet(-1); true }
