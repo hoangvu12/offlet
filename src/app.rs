@@ -15,6 +15,7 @@ use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, Pro
 use crate::format::Format;
 use crate::pptx::deck::{Deck, read_deck};
 use crate::recent::{self, Recent};
+use crate::xlsx::clipboard::Copied;
 use crate::xlsx::find::Find;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +59,7 @@ impl Selection {
 pub struct Doc {
     pub wb: Workbook,
     pub path: PathBuf,
+    pub copied: Option<Copied>,
 }
 
 #[derive(Default)]
@@ -140,17 +142,6 @@ fn open_problem(name: &str, error: &betteroffice_xlsx::Error) -> Problem {
         };
     }
     Problem { title: format!("{name} couldn't be opened"), body: error.to_string(), locked: false }
-}
-
-fn cell_text(value: &betteroffice_xlsx::CellValue) -> String {
-    use betteroffice_xlsx::CellValue;
-    match value {
-        CellValue::Empty => String::new(),
-        CellValue::Number { value } => value.to_string(),
-        CellValue::Text { value } => value.clone(),
-        CellValue::Bool { value } => if *value { "TRUE".into() } else { "FALSE".into() },
-        CellValue::Error { value } => value.as_str().to_string(),
-    }
 }
 
 impl App {
@@ -277,7 +268,7 @@ impl App {
         self.scroll.set(info.as_ref().map_or((0., 0.), |i| (i.initial_scroll_x, i.initial_scroll_y)));
         self.file_name.set(file_name(&path));
         self.recents.set(recent::remember(&path));
-        *self.doc.borrow_mut() = Some(Doc { wb, path });
+        *self.doc.borrow_mut() = Some(Doc { wb, path, copied: None });
         self.sheet.set(active.0);
         self.selection.set(Selection::at(0, 0));
         self.editing.set(false);
@@ -470,43 +461,6 @@ impl App {
             }
             _ => false,
         }
-    }
-
-    pub fn copy(&self) {
-        let selection = self.selection.get();
-        let (r0, r1) = selection.rows();
-        let (c0, c1) = selection.cols();
-        let doc = self.doc.borrow();
-        let Some(sheet) = doc.as_ref().and_then(|d| d.wb.sheet(self.sheet_id()).ok()) else { return };
-        let mut tsv = String::new();
-        for row in r0..=r1.min(r0 + 10_000) {
-            let line: Vec<String> = (c0..=c1)
-                .map(|col| sheet.cell(CellRef::new(row, col)).map_or_else(String::new, |c| cell_text(&c.value)))
-                .collect();
-            tsv.push_str(&line.join("\t"));
-            tsv.push_str("\r\n");
-        }
-        drop(doc);
-        if let Some(platform) = self.nodes.borrow().platform.clone() {
-            platform.0.set_clipboard_text(tsv);
-        }
-    }
-
-    pub fn paste(&self) {
-        let Some(text) = self.nodes.borrow().platform.clone().and_then(|p| p.0.clipboard_text()) else { return };
-        let (row, col) = self.selection.get().cell;
-        let edits: Vec<CellInput> = text
-            .trim_end_matches(['\r', '\n'])
-            .split('\n')
-            .enumerate()
-            .flat_map(|(i, line)| {
-                line.trim_end_matches('\r').split('\t').enumerate().map(move |(j, value)| CellInput {
-                    cell: CellRef::new(row + i as u32, col + j as u32),
-                    input: value.to_string(),
-                })
-            })
-            .collect();
-        self.apply_inputs(&edits);
     }
 
     fn write(&self, path: &Path) -> Result<(), String> {
