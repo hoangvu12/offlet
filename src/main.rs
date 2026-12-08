@@ -18,6 +18,7 @@ mod pptx {
     pub mod view;
 }
 mod ui;
+mod update;
 mod xlsx {
     pub mod clipboard;
     pub mod find;
@@ -74,5 +75,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(path) = path.clone() {
                 app.open(path);
             }
+            app.check_for_update();
         })
 }

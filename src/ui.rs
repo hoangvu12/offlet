@@ -4,7 +4,7 @@ use std::rc::Rc;
 use zgx::compose::prelude::*;
 use zgx::input::{InputEvent, Key};
 use zgx::platform::PlatformService;
-use zgx::theme::Themes;
+use zgx::theme::{Themes, TokenId};
 
 use crate::app::{App, Page, Problem};
 use crate::controls::button;
@@ -21,15 +21,15 @@ use crate::xlsx::toolbar::toolbar;
 
 const CAPTION_BUTTONS: f32 = 138.;
 
-fn ghost(label: &str, glyph: Icon) -> View {
+fn ghost(label: &str, glyph: Icon, tone: TokenId) -> View {
     button()
         .child(
             row()
                 .gap(6.)
                 .items_center()
-                .text_color(theme::ink())
+                .text_color(tone)
                 .child(icon(glyph, 16.))
-                .child(text(label).text_size(13.).text_color(theme::ink())),
+                .child(text(label).text_size(13.).text_color(tone)),
         )
         .px(10.)
         .py(6.)
@@ -62,7 +62,7 @@ fn title_bar(app: &App) -> View {
     };
     let open = {
         let app = app.clone();
-        ghost("Open", Icon::FolderOpen).on_click(move || app.choose_file())
+        ghost("Open", Icon::FolderOpen, theme::ink()).on_click(move || app.choose_file())
     };
     let title = {
         let (name, page) = (app.file_name.clone(), app.page.clone());
@@ -90,9 +90,14 @@ fn title_bar(app: &App) -> View {
         let page = app.page.clone();
         move || (page.get() == Page::Viewer(Format::Pdf)).then_some(())
     };
+    let update_ready = {
+        let update = app.update.clone();
+        move || update.get()
+    };
     let app_for_save = app.clone();
     let app_for_present = app.clone();
     let app_for_find = app.clone();
+    let app_for_update = app.clone();
     column()
         .w_full()
         .child(
@@ -110,17 +115,21 @@ fn title_bar(app: &App) -> View {
                 .child(open)
                 .child(div().child_when(save_visible, move |_, _| {
                     let app = app_for_save.clone();
-                    ghost("Save", Icon::Save).on_click(move || app.save())
+                    ghost("Save", Icon::Save, theme::ink()).on_click(move || app.save())
                 }))
                 .child(div().child_when(present_visible, move |_, _| {
                     let app = app_for_present.clone();
-                    ghost("Present", Icon::Presentation).on_click(move || app.present(0)).tooltip("Present from the first slide (F5)")
+                    ghost("Present", Icon::Presentation, theme::ink()).on_click(move || app.present(0)).tooltip("Present from the first slide (F5)")
                 }))
                 .child(div().child_when(find_visible, move |_, _| {
                     let app = app_for_find.clone();
-                    ghost("Find", Icon::Search).on_click(move || app.pdf.open_find())
+                    ghost("Find", Icon::Search, theme::ink()).on_click(move || app.pdf.open_find())
                 }))
-                .child(row().grow().min_w(0.).justify_center().items_center().gap(6.).child(title).child(dot)),
+                .child(row().grow().min_w(0.).justify_center().items_center().gap(6.).child(title).child(dot))
+                .child(div().child_when(update_ready, move |version, _| {
+                    let app = app_for_update.clone();
+                    ghost("Restart to update", Icon::Restart, theme::accent()).on_click(move || app.restart()).tooltip(format!("Offlet {version} is ready"))
+                })),
         )
         .child(div().w_full().h(1.).bg(theme::hairline()))
 }

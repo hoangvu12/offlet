@@ -39,6 +39,7 @@ pub enum Icon {
     Snowflake,
     Search,
     FitWidth,
+    Restart,
 }
 
 fn body(icon: Icon) -> &'static str {
@@ -77,6 +78,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::WrapText => r#"<path d="m16 16-2 2 2 2"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><path d="M3 18h7"/><path d="M3 6h18"/>"#,
         Icon::Search => r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#,
         Icon::FitWidth => r#"<path d="m18 8 4 4-4 4"/><path d="M2 12h20"/><path d="m6 8-4 4 4 4"/>"#,
+        Icon::Restart => r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#,
     }
 }
 
