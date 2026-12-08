@@ -14,6 +14,7 @@ use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, Pro
 
 use crate::format::Format;
 use crate::recent::{self, Recent};
+use crate::xlsx::find::Find;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
@@ -81,6 +82,7 @@ pub struct App {
     pub selection: Signal<Selection>,
     pub scroll: Signal<(f32, f32)>,
     pub zoom: Signal<f32>,
+    pub find: Find,
     pub editing: Signal<bool>,
     pub input: Signal<String>,
     pub viewport: Rc<Cell<(f32, f32)>>,
@@ -160,6 +162,7 @@ impl App {
             selection: ui.signal(Selection::default()),
             scroll: ui.signal((0., 0.)),
             zoom: ui.signal(1.),
+            find: Find::new(ui),
             editing: ui.signal(false),
             input: ui.signal(String::new()),
             viewport: Rc::new(Cell::new((0., 0.))),
