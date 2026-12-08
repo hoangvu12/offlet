@@ -17,6 +17,7 @@ use crate::format::Format;
 use crate::pptx::deck::{Deck, read_deck};
 use crate::pdf;
 use crate::recent::{self, Recent};
+use crate::update;
 use crate::xlsx::clipboard::Copied;
 use crate::xlsx::find::Find;
 use crate::xlsx::panes::{Views, views};
@@ -103,6 +104,7 @@ pub struct App {
     pub presenting: Signal<bool>,
     pub show_ended: Signal<bool>,
     pub pdf: pdf::Viewer,
+    pub update: Signal<Option<String>>,
     load_generation: Rc<Cell<u64>>,
     back: Rc<Cell<Page>>,
     pub window_info: WindowInfo,
@@ -173,6 +175,7 @@ impl App {
             presenting: ui.signal(false),
             show_ended: ui.signal(false),
             pdf: pdf::Viewer::new(ui, tasks.clone()),
+            update: ui.signal(None),
             load_generation: Rc::new(Cell::new(0)),
             back: Rc::new(Cell::new(Page::Start)),
             window_info,
@@ -541,6 +544,11 @@ impl App {
         if !self.dirty.get() {
             return true;
         }
+        self.after_saving_or_discarding(|app| app.window.close());
+        false
+    }
+
+    fn after_saving_or_discarding(&self, then: impl FnOnce(&App) + 'static) {
         let (app, dialogs) = (self.clone(), self.dialogs.clone());
         self.tasks.spawn(async move {
             let question = PromptOptions::new("Offlet", format!("Save changes to {}?", app.file_name.get()))
@@ -550,14 +558,51 @@ impl App {
                 Ok(PromptResponse::Yes) => {
                     app.save();
                     if !app.dirty.get() {
-                        app.window.close();
+                        then(&app);
                     }
                 }
-                Ok(PromptResponse::No) => app.window.close(),
+                Ok(PromptResponse::No) => then(&app),
                 _ => {}
             }
         });
-        false
+    }
+
+    pub fn check_for_update(&self) {
+        if !update::ENABLED {
+            return;
+        }
+        let (sender, mut receiver) = zgx::task::latest::<String>();
+        std::thread::spawn(move || {
+            if let Ok(Some(version)) = update::install_newer() {
+                sender.send(version);
+            }
+        });
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            if let Some(version) = receiver.recv().await {
+                app.update.set(Some(version));
+            }
+        });
+    }
+
+    pub fn restart(&self) {
+        if self.dirty.get() {
+            self.after_saving_or_discarding(App::relaunch);
+        } else {
+            self.relaunch();
+        }
+    }
+
+    fn relaunch(&self) {
+        let open_file = match self.page.get() {
+            Page::Viewer(_) => self.recents.with(|list| list.first().map(|r| r.path.clone())),
+            _ => None,
+        };
+        let launched = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(open_file).spawn());
+        match launched {
+            Ok(_) => self.window.close(),
+            Err(e) => self.problem.set(Some(Problem { title: "Offlet couldn't restart".into(), body: e.to_string(), locked: false })),
+        }
     }
 }
 
