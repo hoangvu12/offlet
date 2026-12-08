@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufReader, Cursor};
 
-use betteroffice_xlsx::{CellRef, DrawCmd, GridMeta, SheetId, Viewport, Workbook};
+use betteroffice_xlsx::{CellRange, CellRef, DrawCmd, GridMeta, SheetId, Viewport, Workbook};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use zgx::canvas::{FillRule, Path, Stroke};
@@ -117,6 +117,15 @@ struct Piece {
     shift: f32,
     from: f32,
     to: f32,
+    tracks: (u32, u32),
+}
+
+pub struct Marks {
+    pub rows: (u32, u32),
+    pub cols: (u32, u32),
+    pub range: bool,
+    pub active: Option<CellRange>,
+    pub color: zgx::scene::Color,
 }
 
 pub struct Pane<'a> {
@@ -129,12 +138,13 @@ pub struct Pane<'a> {
     first_at: f32,
     engine_at: f32,
     pub scroll: f32,
+    pub limit: f32,
 }
 
 impl<'a> Pane<'a> {
     fn new(wb: &'a Workbook, sheet: SheetId, axis: Axis, view: u32, frozen: u32, raw: f32) -> Self {
         let lead = if frozen > 0 { view } else { 0 };
-        let mut pane = Pane { wb, sheet, axis, lead, first: lead + frozen, lead_at: 0., first_at: 0., engine_at: 0., scroll: 0. };
+        let mut pane = Pane { wb, sheet, axis, lead, first: lead + frozen, lead_at: 0., first_at: 0., engine_at: 0., scroll: 0., limit: f32::INFINITY };
         (pane.lead_at, pane.first_at, pane.engine_at) = (pane.edge(lead), pane.edge(lead + frozen), pane.edge(frozen));
         pane.scroll = pane.round(raw, Round::Nearest);
         pane
@@ -175,6 +185,12 @@ impl<'a> Pane<'a> {
         snapped - self.first_at
     }
 
+    fn bounded(mut self, room: f32, content: f32, reach: u32) -> Self {
+        let end = content.max(self.edge(reach + 1));
+        self.limit = self.round(end - self.first_at + self.frozen_extent() - room, Round::Up);
+        self
+    }
+
     pub fn frozen_extent(&self) -> f32 {
         self.first_at - self.lead_at
     }
@@ -199,13 +215,20 @@ impl<'a> Pane<'a> {
     }
 
     fn pieces(&self, extent: f32) -> Vec<Piece> {
-        if self.lead == 0 {
-            return vec![Piece { view: self.scroll, shift: 0., from: 0., to: f32::INFINITY }];
+        let end = self.last() + 1;
+        if self.first == self.lead {
+            return vec![Piece { view: self.scroll, shift: 0., from: 0., to: f32::INFINITY, tracks: (0, end) }];
         }
         let split = self.frozen_extent();
-        let body = Piece { view: self.first_at - self.engine_at + self.scroll, shift: split - self.engine_at, from: split, to: f32::INFINITY };
-        let frozen = Piece { view: 0., shift: -self.lead_at, from: 0., to: split };
+        let body = Piece { view: self.first_at - self.engine_at + self.scroll, shift: split - self.engine_at, from: split, to: f32::INFINITY, tracks: (self.first, end) };
+        let frozen = Piece { view: 0., shift: -self.lead_at, from: 0., to: split, tracks: (self.lead, self.first) };
         [frozen, body].into_iter().filter(|p| p.from < extent).collect()
+    }
+
+    fn span(&self, piece: &Piece, (lo, hi): (u32, u32)) -> Option<(f32, f32)> {
+        let (lo, hi) = (lo.max(piece.tracks.0), hi.min(piece.tracks.1 - 1));
+        let place = |at: u32| self.edge(at) - piece.view + piece.shift;
+        (lo <= hi).then(|| (place(lo), place(hi + 1)))
     }
 
     fn divider(&self) -> Option<f32> {
@@ -219,7 +242,7 @@ pub struct Panes<'a> {
 }
 
 impl Panes<'_> {
-    pub fn draw(&self, canvas: &mut Canvas, (w, h): (f32, f32), zoom: f32) -> Option<GridMeta> {
+    pub fn draw(&self, canvas: &mut Canvas, (w, h): (f32, f32), zoom: f32, marks: &Marks) -> Option<GridMeta> {
         let (width, height) = ((w - HEAD_W) / zoom, (h - HEAD_H) / zoom);
         let (across, down) = (self.cols.pieces(width), self.rows.pieces(height));
         let composite = across.len() > 1 || down.len() > 1;
@@ -238,6 +261,7 @@ impl Panes<'_> {
                 let clip = Rect::new(HEAD_W + c.from * zoom, HEAD_H + r.from * zoom, (c.to.min(width) - c.from) * zoom, (r.to.min(height) - r.from) * zoom);
                 canvas.clip(Path::rectangle(clip), FillRule::Winding);
                 paint(canvas, &list.commands, HEAD_W + c.shift * zoom, HEAD_H + r.shift * zoom);
+                self.mark(canvas, c, r, clip, zoom, marks);
                 canvas.restore();
                 if ri == 0 {
                     col_tracks.extend(visible(columns(&list.grid), c, zoom));
@@ -263,6 +287,25 @@ impl Panes<'_> {
             stroke(canvas, (HEAD_W, HEAD_H + y * zoom), (w, HEAD_H + y * zoom));
         }
         Some(self.grid(col_tracks, row_tracks, zoom))
+    }
+
+    fn mark(&self, canvas: &mut Canvas, c: &Piece, r: &Piece, clip: Rect, zoom: f32, marks: &Marks) {
+        let area = |cols: (u32, u32), rows: (u32, u32), grow: f32| {
+            let ((x0, x1), (y0, y1)) = (self.cols.span(c, cols)?, self.rows.span(r, rows)?);
+            let (left, top) = ((HEAD_W + x0 * zoom - grow).max(clip.x - 3.), (HEAD_H + y0 * zoom - grow).max(clip.y - 3.));
+            let (right, bottom) = ((HEAD_W + x1 * zoom).min(clip.x + clip.width + 3.), (HEAD_H + y1 * zoom).min(clip.y + clip.height + 3.));
+            (right > left && bottom > top).then(|| Rect::new(left, top, right - left, bottom - top))
+        };
+        if marks.range && let Some(box_) = area(marks.cols, marks.rows, 0.) {
+            let zgx::scene::Color(cr, cg, cb, _) = marks.color;
+            canvas.fill(Path::rectangle(box_), zgx::scene::Color(cr, cg, cb, 31));
+            canvas.stroke(Path::rectangle(box_), marks.color, Stroke { width: 1., ..Default::default() });
+        }
+        if let Some(cell) = marks.active
+            && let Some(box_) = area((cell.start.col, cell.end.col), (cell.start.row, cell.end.row), 1.)
+        {
+            canvas.stroke(Path::rectangle(box_), marks.color, Stroke { width: 2., ..Default::default() });
+        }
     }
 
     fn grid(&self, cols: Vec<Track>, rows: Vec<Track>, zoom: f32) -> GridMeta {
@@ -307,9 +350,13 @@ impl App {
         let info = doc.wb.sheet_info_for(sheet).ok()?;
         let view = self.sheet_view(doc);
         let (x, y) = self.scroll.get();
+        let zoom = self.zoom.get();
+        let (room_x, room_y) = self.viewport.get();
+        let s = self.selection.get();
+        let reach = |at: u32, to: u32, last: u32| if to == last { at } else { at.max(to) };
         Some(Panes {
-            cols: Pane::new(&doc.wb, sheet, Axis::Cols, view.col, info.frozen_cols, x),
-            rows: Pane::new(&doc.wb, sheet, Axis::Rows, view.row, info.frozen_rows, y),
+            cols: Pane::new(&doc.wb, sheet, Axis::Cols, view.col, info.frozen_cols, x).bounded(room_x / zoom, info.content_width, reach(s.cell.1, s.extent.1, LAST_COL)),
+            rows: Pane::new(&doc.wb, sheet, Axis::Rows, view.row, info.frozen_rows, y).bounded(room_y / zoom, info.content_height, reach(s.cell.0, s.extent.0, LAST_ROW)),
         })
     }
 
