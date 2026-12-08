@@ -11,13 +11,14 @@ use zgx::reactive::Signal;
 use zgx::widgets::Ui;
 use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, PromptLevel, PromptOptions, PromptResponse, TaskSpawner, WindowHandle};
 
+use crate::format::Format;
 use crate::recent::{self, Recent};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     Start,
     Loading,
-    Viewer,
+    Viewer(Format),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +85,7 @@ pub struct App {
     pub viewport: Rc<Cell<(f32, f32)>>,
     pub nodes: Rc<RefCell<Nodes>>,
     load_generation: Rc<Cell<u64>>,
+    back: Rc<Cell<Page>>,
     window: WindowHandle,
     dialogs: FileDialogs,
     tasks: TaskSpawner,
@@ -97,15 +99,28 @@ fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-fn open_problem(name: &str, error: &betteroffice_xlsx::Error) -> Problem {
-    let lower = name.to_lowercase();
-    if lower.ends_with(".xls") || lower.ends_with(".csv") {
-        return Problem {
-            title: format!("{name} isn't an .xlsx file"),
-            body: "Offlet opens .xlsx workbooks. Save it as .xlsx in the app that made it, then open it here.".into(),
-            locked: false,
-        };
+fn unsupported(name: &str, path: &Path) -> Problem {
+    let opens = "Offlet opens .xlsx, .docx, .pptx and .pdf files.";
+    let body = match Format::older_kind_of(path) {
+        Some(format) => format!("{opens} Save it as .{} in the app that made it, then open it here.", format.extension()),
+        None => opens.into(),
+    };
+    Problem { title: format!("{name} isn't a file Offlet can open"), body, locked: false }
+}
+
+fn coming_soon(name: &str, format: Format) -> Problem {
+    Problem {
+        title: format!("{name} can't be opened yet"),
+        body: format!("Offlet doesn't show {}s yet. They're coming soon.", format.kind()),
+        locked: false,
     }
+}
+
+fn read_workbook(bytes: &[u8], name: &str) -> Result<Workbook, Problem> {
+    Workbook::open_recalculated(bytes, options()).map_err(|e| open_problem(name, &e))
+}
+
+fn open_problem(name: &str, error: &betteroffice_xlsx::Error) -> Problem {
     if let betteroffice_xlsx::Error::Package(_) = error {
         return Problem {
             title: format!("{name} couldn't be opened"),
@@ -149,6 +164,7 @@ impl App {
             viewport: Rc::new(Cell::new((0., 0.))),
             nodes: Rc::new(RefCell::new(Nodes::default())),
             load_generation: Rc::new(Cell::new(0)),
+            back: Rc::new(Cell::new(Page::Start)),
             window,
             dialogs,
             tasks,
@@ -172,7 +188,10 @@ impl App {
     pub fn choose_file(&self) {
         let (app, dialogs) = (self.clone(), self.dialogs.clone());
         self.tasks.spawn(async move {
-            let options = FileDialogOptions::new("Open").filter(FileFilter::new("Excel workbook", ["xlsx"]));
+            let options = Format::ALL.into_iter().fold(
+                FileDialogOptions::new("Open").filter(FileFilter::new("Office files", Format::ALL.map(Format::extension))),
+                |options, format| options.filter(FileFilter::new(format.kind(), [format.extension()])),
+            );
             if let Ok(Some(path)) = dialogs.open_file(options).await {
                 app.open(path);
             }
@@ -181,17 +200,29 @@ impl App {
 
     pub fn open(&self, path: PathBuf) {
         let name = file_name(&path);
+        match Format::of(&path) {
+            Some(Format::Xlsx) => self.load(path, read_workbook, App::show),
+            Some(format) => self.fail(coming_soon(&name, format)),
+            None => self.fail(unsupported(&name, &path)),
+        }
+    }
+
+    fn load<T: Send + 'static>(&self, path: PathBuf, read: fn(&[u8], &str) -> Result<T, Problem>, show: fn(&App, T, PathBuf)) {
+        let name = file_name(&path);
         self.problem.set(None);
         self.loading_name.set(name.clone());
+        if self.page.get() != Page::Loading {
+            self.back.set(self.page.get());
+        }
         self.page.set(Page::Loading);
         let generation = self.load_generation.get() + 1;
         self.load_generation.set(generation);
 
-        let (sender, mut receiver) = zgx::task::latest::<Result<Workbook, Problem>>();
+        let (sender, mut receiver) = zgx::task::latest::<Result<T, Problem>>();
         let read_path = path.clone();
         std::thread::spawn(move || {
             let result = match std::fs::read(&read_path) {
-                Ok(bytes) => Workbook::open_recalculated(&bytes, options()).map_err(|e| open_problem(&name, &e)),
+                Ok(bytes) => read(&bytes, &name),
                 Err(e) => Err(Problem { title: format!("{name} couldn't be read"), body: e.to_string(), locked: false }),
             };
             sender.send(result);
@@ -203,18 +234,22 @@ impl App {
                 return;
             }
             match result {
-                Ok(wb) => app.show(wb, path),
-                Err(problem) => {
-                    app.problem.set(Some(problem));
-                    app.page.set(if app.doc.borrow().is_some() { Page::Viewer } else { Page::Start });
-                }
+                Ok(content) => show(&app, content, path),
+                Err(problem) => app.fail(problem),
             }
         });
     }
 
+    fn fail(&self, problem: Problem) {
+        if self.page.get() == Page::Loading {
+            self.cancel_loading();
+        }
+        self.problem.set(Some(problem));
+    }
+
     pub fn cancel_loading(&self) {
         self.load_generation.set(self.load_generation.get() + 1);
-        self.page.set(if self.doc.borrow().is_some() { Page::Viewer } else { Page::Start });
+        self.page.set(self.back.get());
     }
 
     fn show(&self, wb: Workbook, path: PathBuf) {
@@ -233,7 +268,7 @@ impl App {
         self.touch();
         self.load_input();
         self.show_title();
-        self.page.set(Page::Viewer);
+        self.page.set(Page::Viewer(Format::Xlsx));
         self.focus_grid();
     }
 

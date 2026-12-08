@@ -14,9 +14,9 @@ cargo build --release
 
 The app is `target/release/offlet.exe`. Run it, or open an `.xlsx` with it: `offlet.exe "Budget.xlsx"`.
 
-## Open .xlsx files with Offlet
+## Open files with Offlet
 
-Offlet adds itself to **Open with** for `.xlsx` files each time it starts (for your Windows user only; no admin rights needed). To make it the default, right-click an `.xlsx` file, choose **Open with → Choose another app**, pick Offlet and tick **Always**.
+Offlet adds itself to **Open with** for `.xlsx`, `.docx`, `.pptx` and `.pdf` files each time it starts (for your Windows user only; no admin rights needed). To make it the default, right-click a file, choose **Open with → Choose another app**, pick Offlet and tick **Always**.
 
 To remove it from Open with: `offlet.exe --unregister`.
 
