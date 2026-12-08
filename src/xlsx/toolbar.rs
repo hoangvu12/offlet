@@ -12,6 +12,7 @@ use super::freeze::Freeze;
 use super::merge::Merge;
 use super::paint::hex;
 use crate::app::App;
+use crate::controls::{button, menu_item};
 use crate::icons::{Icon, icon};
 use crate::theme;
 
