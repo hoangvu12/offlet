@@ -12,11 +12,13 @@ use zgx::theme::Themes;
 use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, column_name, columns, rows, track_at};
 use super::find::{Mode, find_panel};
 use super::paint::paint;
-use crate::app::App;
+use super::menus::grid_menu;
+use super::structure::Axis;
+use crate::app::{App, Selection};
 use crate::theme::{self, Palette, color};
 
-const LAST_ROW: u32 = 1_048_575;
-const LAST_COL: u32 = 16_383;
+pub const LAST_ROW: u32 = 1_048_575;
+pub const LAST_COL: u32 = 16_383;
 
 pub fn cell_box(app: &App, row: u32, col: u32) -> Option<(f32, f32, f32, f32)> {
     let doc = app.doc.borrow();
@@ -123,6 +125,45 @@ fn selection(canvas: &mut Canvas, app: &App, size: (f32, f32), p: &Palette) {
     }
 }
 
+fn pick(app: &App, row: Option<u32>, col: Option<u32>, extend: bool) {
+    match (row, col) {
+        (Some(r), Some(c)) => app.select(r, c, extend),
+        (None, Some(c)) => {
+            app.select(0, c, extend);
+            app.selection.mutate(|s| {
+                if !extend {
+                    s.cell = (0, c);
+                }
+                s.extent = (LAST_ROW, c);
+                true
+            });
+        }
+        (Some(r), None) => {
+            app.select(r, 0, extend);
+            app.selection.mutate(|s| {
+                if !extend {
+                    s.cell = (r, 0);
+                }
+                s.extent = (r, LAST_COL);
+                true
+            });
+        }
+        (None, None) => {
+            app.selection.set(Selection { cell: (0, 0), extent: (LAST_ROW, LAST_COL) });
+        }
+    }
+}
+
+fn selected(s: Selection, row: Option<u32>, col: Option<u32>) -> bool {
+    let (r0, r1) = s.rows();
+    let (c0, c1) = s.cols();
+    let within = |at: Option<u32>, (lo, hi): (u32, u32), last: u32| match at {
+        Some(at) => (lo..=hi).contains(&at),
+        None => (lo, hi) == (0, last),
+    };
+    within(row, (r0, r1), LAST_ROW) && within(col, (c0, c1), LAST_COL)
+}
+
 pub fn grid(app: &App, themes: Rc<Themes>) -> View {
     let shown: Rc<RefCell<Option<GridMeta>>> = Rc::default();
     let bounds: Rc<Cell<Rect>> = Rc::new(Cell::new(Rect::new(0., 0., 0., 0.)));
@@ -171,6 +212,20 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
         }
     };
 
+    let menu = {
+        let (app, hit) = (app.clone(), hit.clone());
+        move |at: &zgx::compose::ContextMenuEvent| {
+            let Some((row, col)) = hit(at.x, at.y) else { return Vec::new() };
+            if app.editing.get() {
+                app.commit_edit(None);
+            }
+            if !selected(app.selection.get(), row, col) {
+                pick(&app, row, col, false);
+            }
+            grid_menu(&app, row, col)
+        }
+    };
+
     let events = {
         let app = app.clone();
         move |e: &mut zgx::input::EventContext| match e.event.clone() {
@@ -179,39 +234,11 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                 if app.editing.get() {
                     app.commit_edit(None);
                 }
-                let extend = e.pointer_modifiers().shift;
-                match (row, col) {
-                    (Some(r), Some(c)) => {
-                        app.select(r, c, extend);
-                        if e.click_count() == 2 {
-                            e.prevent_default();
-                            app.begin_edit(None);
-                            return;
-                        }
-                    }
-                    (None, Some(c)) => {
-                        app.select(0, c, extend);
-                        app.selection.mutate(|s| {
-                            if !extend {
-                                s.cell = (0, c);
-                            }
-                            s.extent = (LAST_ROW, c);
-                            true
-                        });
-                    }
-                    (Some(r), None) => {
-                        app.select(r, 0, extend);
-                        app.selection.mutate(|s| {
-                            if !extend {
-                                s.cell = (r, 0);
-                            }
-                            s.extent = (r, LAST_COL);
-                            true
-                        });
-                    }
-                    (None, None) => {
-                        app.selection.set(crate::app::Selection { cell: (0, 0), extent: (LAST_ROW, LAST_COL) });
-                    }
+                pick(&app, row, col, e.pointer_modifiers().shift);
+                if row.is_some() && col.is_some() && e.click_count() == 2 {
+                    e.prevent_default();
+                    app.begin_edit(None);
+                    return;
                 }
                 e.focus();
                 e.capture_pointer();
@@ -221,7 +248,7 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                 if let Some((Some(r), Some(c))) = hit(x, y) {
                     let s = app.selection.get();
                     if s.extent != (r, c) {
-                        app.selection.set(crate::app::Selection { cell: s.cell, extent: (r, c) });
+                        app.selection.set(Selection { cell: s.cell, extent: (r, c) });
                     }
                 }
             }
@@ -266,6 +293,9 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                         "5" => { app.toggle(StyleProperty::Strikethrough); true }
                         "f" => { app.open_find(Mode::Find); true }
                         "h" => { app.open_find(Mode::Replace); true }
+                        "+" => { app.insert(app.whole_axis().unwrap_or(Axis::Rows), false); true }
+                        "=" if shift => { app.insert(app.whole_axis().unwrap_or(Axis::Rows), false); true }
+                        "-" => { app.delete(app.whole_axis().unwrap_or(Axis::Rows)); true }
                         _ => false,
                     },
                     Key::Function(2) => { app.begin_edit(None); true }
@@ -296,6 +326,7 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
         .w_full()
         .h_full()
         .focusable(true)
+        .context_menu(menu)
         .on_mount({
             let app = app.clone();
             move |handle| app.nodes.borrow_mut().grid = Some(handle)

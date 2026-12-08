@@ -12,7 +12,9 @@ mod xlsx {
     pub mod format;
     pub mod geometry;
     pub mod grid;
+    pub mod menus;
     pub mod paint;
+    pub mod structure;
     pub mod toolbar;
 }
 
