@@ -13,6 +13,7 @@ use zgx::widgets::Ui;
 
 use super::geometry::COLUMN_HEADER_HEIGHT;
 use crate::app::App;
+use crate::controls::button;
 use crate::icons::{Icon, icon};
 use crate::theme;
 

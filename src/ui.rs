@@ -7,9 +7,10 @@ use zgx::platform::PlatformService;
 use zgx::theme::Themes;
 
 use crate::app::{App, Page, Problem};
+use crate::controls::button;
 use crate::docx;
 use crate::format::Format;
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, app_mark, icon};
 use crate::pdf;
 use crate::pdf::layout::step;
 use crate::theme;
@@ -103,7 +104,7 @@ fn title_bar(app: &App) -> View {
                 .pr(CAPTION_BUTTONS)
                 .gap(4.)
                 .window_drag()
-                .child(div().text_color(theme::ink()).child(icon(Icon::Sheet, 16.)))
+                .child(app_mark(18.))
                 .child(div().w(6.))
                 .child(open)
                 .child(div().child_when(save_visible, move |_, _| {

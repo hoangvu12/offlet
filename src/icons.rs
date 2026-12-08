@@ -5,7 +5,6 @@ use zgx::svg::SvgData;
 
 #[derive(Clone, Copy)]
 pub enum Icon {
-    Sheet,
     FolderOpen,
     Save,
     FileUp,
@@ -44,7 +43,6 @@ pub enum Icon {
 
 fn body(icon: Icon) -> &'static str {
     match icon {
-        Icon::Sheet => r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18M3 15h18M9 9v12M15 9v12"/>"#,
         Icon::FolderOpen => r#"<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>"#,
         Icon::Save => r#"<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>"#,
         Icon::FileUp => r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 12v6"/><path d="m15 15-3-3-3 3"/>"#,
@@ -89,6 +87,13 @@ pub fn icon(which: Icon, size: f32) -> View {
     );
     match SvgData::new(source.into_bytes()) {
         Ok(data) => svg("", Arc::new(data.current_color())).w(size).h(size).flex_shrink(0.),
+        Err(_) => div().w(size).h(size),
+    }
+}
+
+pub fn app_mark(size: f32) -> View {
+    match SvgData::new(include_bytes!("../assets/offlet.svg").to_vec()) {
+        Ok(data) => svg("Offlet", Arc::new(data)).w(size).h(size).flex_shrink(0.),
         Err(_) => div().w(size).h(size),
     }
 }

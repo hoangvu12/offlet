@@ -20,5 +20,8 @@ hayro = "0.10.0"
 betteroffice-docx = { version = "0.6.0", default-features = false, features = ["raster", "fonts-latin", "fonts-intl"] }
 png = "0.18"
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [profile.release]
 strip = true

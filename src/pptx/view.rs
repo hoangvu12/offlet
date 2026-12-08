@@ -11,6 +11,7 @@ use zgx::theme::Themes;
 use super::deck::{Deck, reveal};
 use super::paint::{Placement, paint};
 use crate::app::App;
+use crate::controls::button;
 use crate::theme::{self, color};
 use crate::ui::zoom_controls;
 

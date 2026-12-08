@@ -2,6 +2,7 @@ use zgx::compose::prelude::*;
 
 use super::structure::{Axis, count_label};
 use crate::app::App;
+use crate::controls::menu_item;
 use crate::theme;
 
 fn item(app: &App, label: impl Into<String>, act: impl Fn(&App) + 'static) -> View {
