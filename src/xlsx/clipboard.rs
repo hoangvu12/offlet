@@ -27,7 +27,7 @@ fn format_code(format: &NumberFormat) -> &str {
     }
 }
 
-fn shown(wb: &Workbook, value: &CellValue, format: &CellFormat) -> String {
+pub(crate) fn shown(wb: &Workbook, value: &CellValue, format: &CellFormat) -> String {
     format_value(value, format_code(&format.number_format), wb.model().date_system).text
 }
 
