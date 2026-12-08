@@ -2546,7 +2546,9 @@ version = "0.1.0"
 dependencies = [
  "betteroffice-pptx",
  "betteroffice-xlsx",
+ "betteroffice-xlsx-model",
  "betteroffice-xlsx-render",
+ "clipboard-win",
  "winreg",
  "zgx",
  "zgx-desktop",

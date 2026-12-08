@@ -18,7 +18,7 @@ fn cell_count(range: CellRange) -> u64 {
     u64::from(range.end.row - range.start.row + 1) * u64::from(range.end.col - range.start.col + 1)
 }
 
-fn formattable(wb: &Workbook, sheet: betteroffice_xlsx::SheetId, range: CellRange) -> CellRange {
+pub(crate) fn bounded(wb: &Workbook, sheet: betteroffice_xlsx::SheetId, range: CellRange) -> CellRange {
     if cell_count(range) <= MAX_FORMAT_CELLS {
         return range;
     }
@@ -40,7 +40,7 @@ impl App {
         let doc = self.doc.borrow();
         let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return Formatting::default() };
         let sheet = self.sheet_id();
-        let range = formattable(wb, sheet, self.selected_range());
+        let range = bounded(wb, sheet, self.selected_range());
         let shared = wb.selection_formatting(sheet, range).unwrap_or_default();
         let formats = wb.capture_format(sheet, range).map(|c| c.formats).unwrap_or_default();
         let aligned = !formats.is_empty() && formats.iter().all(|f| f.alignment.h.is_some());
@@ -54,7 +54,7 @@ impl App {
     pub fn patch_style(&self, patch: StylePatch) {
         let range = self.selected_range();
         self.mutate("Couldn't format those cells", |wb, sheet| {
-            let range = formattable(wb, sheet, range);
+            let range = bounded(wb, sheet, range);
             wb.patch_range_style(sheet, range, patch, options())
         });
         self.focus_grid();
@@ -63,7 +63,7 @@ impl App {
     pub fn set_number_format(&self, format: NumberFormatMutation) {
         let range = self.selected_range();
         self.mutate("Couldn't format those cells", |wb, sheet| {
-            let range = formattable(wb, sheet, range);
+            let range = bounded(wb, sheet, range);
             wb.set_range_number_format(sheet, range, format, options())
         });
         self.focus_grid();
@@ -73,7 +73,7 @@ impl App {
         let on = !self.formatting().underline;
         let range = self.selected_range();
         self.mutate("Couldn't format those cells", |wb, sheet| {
-            let range = formattable(wb, sheet, range);
+            let range = bounded(wb, sheet, range);
             let mut captured = wb.capture_format(sheet, range)?;
             for format in &mut captured.formats {
                 format.font.underline = if on { RunUnderline::Single } else { RunUnderline::None };

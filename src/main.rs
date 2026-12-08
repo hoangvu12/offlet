@@ -13,10 +13,12 @@ mod pptx {
 }
 mod ui;
 mod xlsx {
+    pub mod clipboard;
     pub mod find;
     pub mod format;
     pub mod geometry;
     pub mod grid;
+    pub mod html;
     pub mod menus;
     pub mod paint;
     pub mod structure;
