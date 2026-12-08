@@ -601,7 +601,9 @@ impl App {
         let launched = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(open_file).spawn());
         match launched {
             Ok(_) => self.window.close(),
-            Err(e) => self.problem.set(Some(Problem { title: "Offlet couldn't restart".into(), body: e.to_string(), locked: false })),
+            Err(e) => {
+                self.problem.set(Some(Problem { title: "Offlet couldn't restart".into(), body: e.to_string(), locked: false }));
+            }
         }
     }
 }
