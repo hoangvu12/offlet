@@ -3,6 +3,7 @@
 mod app;
 mod format;
 mod icons;
+mod pdf;
 mod recent;
 mod register;
 mod theme;

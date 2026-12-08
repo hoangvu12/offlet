@@ -36,6 +36,8 @@ pub enum Icon {
     AlignMiddle,
     AlignBottom,
     WrapText,
+    Search,
+    FitWidth,
 }
 
 fn body(icon: Icon) -> &'static str {
@@ -71,6 +73,8 @@ fn body(icon: Icon) -> &'static str {
         Icon::AlignMiddle => r#"<rect width="14" height="6" x="5" y="16" rx="2"/><rect width="10" height="6" x="7" y="2" rx="2"/><path d="M2 12h20"/>"#,
         Icon::AlignBottom => r#"<rect width="14" height="6" x="5" y="12" rx="2"/><rect width="10" height="6" x="7" y="2" rx="2"/><path d="M2 22h20"/>"#,
         Icon::WrapText => r#"<path d="m16 16-2 2 2 2"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><path d="M3 18h7"/><path d="M3 6h18"/>"#,
+        Icon::Search => r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#,
+        Icon::FitWidth => r#"<path d="m18 8 4 4-4 4"/><path d="M2 12h20"/><path d="m6 8-4 4 4 4"/>"#,
     }
 }
 

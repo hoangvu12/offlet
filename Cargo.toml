@@ -16,6 +16,7 @@ clipboard-win = { version = "5", features = ["std"] }
 xlsx-model = { package = "betteroffice-xlsx-model", version = "0.6.0" }
 winreg = "0.56.0"
 betteroffice-pptx = { version = "0.6.0", default-features = false, features = ["fonts", "fonts-latin"] }
+hayro = "0.10.0"
 
 [profile.release]
 strip = true

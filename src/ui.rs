@@ -9,6 +9,8 @@ use zgx::theme::Themes;
 use crate::app::{App, Page, Problem};
 use crate::format::Format;
 use crate::icons::{Icon, icon};
+use crate::pdf;
+use crate::pdf::layout::step;
 use crate::theme;
 use crate::xlsx::geometry::cell_name;
 use crate::xlsx::grid::{editor_keys, grid};
@@ -35,7 +37,7 @@ fn ghost(label: &str, glyph: Icon) -> View {
         .active(|s| s.bg(theme::press()))
 }
 
-fn icon_button(label: &str, glyph: Icon, size: f32) -> View {
+pub fn icon_button(label: &str, glyph: Icon, size: f32, action: impl FnMut() + 'static) -> View {
     button()
         .child(row().items_center().justify_center().w_full().h_full().text_color(theme::muted()).child(icon(glyph, 14.)))
         .w(size)
@@ -46,6 +48,7 @@ fn icon_button(label: &str, glyph: Icon, size: f32) -> View {
         .border(0.)
         .hover(|s| s.bg(theme::hover()))
         .active(|s| s.bg(theme::press()))
+        .on_click(action)
         .tooltip(label)
 }
 
@@ -80,8 +83,13 @@ fn title_bar(app: &App) -> View {
         let page = app.page.clone();
         move || (page.get() == Page::Viewer(Format::Pptx)).then_some(())
     };
+    let find_visible = {
+        let page = app.page.clone();
+        move || (page.get() == Page::Viewer(Format::Pdf)).then_some(())
+    };
     let app_for_save = app.clone();
     let app_for_present = app.clone();
+    let app_for_find = app.clone();
     column()
         .w_full()
         .child(
@@ -104,6 +112,10 @@ fn title_bar(app: &App) -> View {
                 .child(div().child_when(present_visible, move |_, _| {
                     let app = app_for_present.clone();
                     ghost("Present", Icon::Presentation).on_click(move || app.present(0)).tooltip("Present from the first slide (F5)")
+                }))
+                .child(div().child_when(find_visible, move |_, _| {
+                    let app = app_for_find.clone();
+                    ghost("Find", Icon::Search).on_click(move || app.pdf.open_find())
                 }))
                 .child(row().grow().min_w(0.).justify_center().items_center().gap(6.).child(title).child(dot)),
         )
@@ -133,7 +145,7 @@ fn banner(app: &App, problem: Problem) -> View {
                 .child(text(problem.title).text_size(14.).font_weight(600).text_color(theme::ink()))
                 .child(text(problem.body).text_wrap(true).text_size(13.).line_height(18.).text_color(theme::muted())),
         )
-        .child(icon_button("Dismiss", Icon::Close, 28.).on_click(move || {
+        .child(icon_button("Dismiss", Icon::Close, 28., move || {
             app.problem.set(None);
         }))
 }
@@ -339,8 +351,8 @@ fn formula_bar(app: &App) -> View {
                 .items_center()
                 .justify_center()
                 .gap(2.)
-                .child(icon_button("Cancel edit", Icon::Close, 24.).on_click(move || cancel.cancel_edit()))
-                .child(icon_button("Confirm edit", Icon::Check, 24.).text_color(theme::accent()).on_click(move || confirm.commit_edit(None)))
+                .child(icon_button("Cancel edit", Icon::Close, 24., move || cancel.cancel_edit()))
+                .child(icon_button("Confirm edit", Icon::Check, 24., move || confirm.commit_edit(None)).text_color(theme::accent()))
         } else {
             row().w_full().h_full().items_center().justify_center().child(text("fx").text_size(13.).text_color(theme::muted()))
         }
@@ -453,9 +465,9 @@ pub fn zoom_controls(app: &App) -> View {
     row()
         .items_center()
         .gap(2.)
-        .child(icon_button("Zoom out", Icon::Minus, 28.).on_click(move || out.set_zoom(out.zoom.get() - 0.1)))
+        .child(icon_button("Zoom out", Icon::Minus, 28., move || out.set_zoom(out.zoom.get() - 0.1)))
         .child(row().w(48.).justify_center().child(zoom_label))
-        .child(icon_button("Zoom in", Icon::Plus, 28.).on_click(move || inn.set_zoom(inn.zoom.get() + 0.1)))
+        .child(icon_button("Zoom in", Icon::Plus, 28., move || inn.set_zoom(inn.zoom.get() + 0.1)))
 }
 
 fn viewer(app: &App, themes: Rc<Themes>) -> View {
@@ -488,6 +500,7 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             return;
         }
         let viewer = app.page.get() == Page::Viewer(Format::Xlsx);
+        let pdf = app.page.get() == Page::Viewer(Format::Pdf);
         let editing = app.editing.get();
         let character = match key {
             Key::Character(c) => c.to_lowercase(),
@@ -495,6 +508,11 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
         };
         let handled = match (key, character.as_str()) {
             (_, "o") => { app.choose_file(); true }
+            (_, "f") if pdf => { app.pdf.open_find(); true }
+            (_, "c") if pdf && app.pdf.selection.get().is_some() => { app.copy_pdf_selection(); true }
+            (_, "=" | "+") if pdf => { app.pdf.set_zoom(step(app.pdf.zoom(), true), None); true }
+            (_, "-") if pdf => { app.pdf.set_zoom(step(app.pdf.zoom(), false), None); true }
+            (_, "0") if pdf => { app.pdf.set_zoom(1., None); true }
             (_, "s") if viewer && modifiers.shift => { app.save_as(); true }
             (_, "s") if viewer => { app.save(); true }
             (_, "z") if viewer && !editing => { app.undo(false); true }
@@ -551,6 +569,7 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
             Page::Loading => loading(&body_app),
             Page::Viewer(Format::Xlsx) => viewer(&body_app, themes.clone()),
             Page::Viewer(Format::Pptx) => crate::pptx::view::viewer(&body_app, themes.clone()),
+            Page::Viewer(Format::Pdf) => pdf::view::viewer(&body_app.pdf, themes.clone()),
             Page::Viewer(_) => start(&body_app),
         })))
 }

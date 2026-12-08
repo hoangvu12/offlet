@@ -14,6 +14,7 @@ use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, Pro
 
 use crate::format::Format;
 use crate::pptx::deck::{Deck, read_deck};
+use crate::pdf;
 use crate::recent::{self, Recent};
 use crate::xlsx::clipboard::Copied;
 use crate::xlsx::find::Find;
@@ -97,6 +98,7 @@ pub struct App {
     pub slide_count: Signal<usize>,
     pub presenting: Signal<bool>,
     pub show_ended: Signal<bool>,
+    pub pdf: pdf::Viewer,
     load_generation: Rc<Cell<u64>>,
     back: Rc<Cell<Page>>,
     pub window: WindowHandle,
@@ -171,6 +173,7 @@ impl App {
             slide_count: ui.signal(0),
             presenting: ui.signal(false),
             show_ended: ui.signal(false),
+            pdf: pdf::Viewer::new(ui, tasks.clone()),
             load_generation: Rc::new(Cell::new(0)),
             back: Rc::new(Cell::new(Page::Start)),
             window,
@@ -211,6 +214,7 @@ impl App {
         match Format::of(&path) {
             Some(Format::Xlsx) => self.load(path, read_workbook, App::show),
             Some(Format::Pptx) => self.load(path, read_deck, App::show_deck),
+            Some(Format::Pdf) => self.load(path, pdf::read, App::show_pdf),
             Some(format) => self.fail(coming_soon(&name, format)),
             None => self.fail(unsupported(&name, &path)),
         }
@@ -279,6 +283,24 @@ impl App {
         self.show_title();
         self.page.set(Page::Viewer(Format::Xlsx));
         self.focus_grid();
+    }
+
+    fn show_pdf(&self, opened: pdf::Opened, path: PathBuf) {
+        *self.doc.borrow_mut() = None;
+        self.dirty.set(false);
+        self.file_name.set(file_name(&path));
+        self.recents.set(recent::remember(&path));
+        self.show_title();
+        self.pdf.show(opened);
+        self.page.set(Page::Viewer(Format::Pdf));
+        self.pdf.focus_pages();
+    }
+
+    pub fn copy_pdf_selection(&self) {
+        let platform = self.nodes.borrow().platform.clone();
+        if let (Some(text), Some(platform)) = (self.pdf.selected_text(), platform) {
+            platform.0.set_clipboard_text(text);
+        }
     }
 
     pub fn focus_grid(&self) {
