@@ -62,6 +62,7 @@ impl App {
     pub fn show_deck(&self, deck: Deck, path: PathBuf) {
         self.nodes.borrow_mut().thumbs.clear();
         self.slide_count.set(deck.slides.len());
+        *self.reader.borrow_mut() = None;
         *self.deck.borrow_mut() = Some(deck);
         self.slide.set(0);
         self.zoom.set(1.);
