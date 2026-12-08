@@ -8,6 +8,7 @@ use zgx::scene::Color;
 use zgx::theme::Themed;
 
 use super::format::Formatting;
+use super::freeze::Freeze;
 use super::merge::Merge;
 use super::paint::hex;
 use crate::app::App;
@@ -337,6 +338,58 @@ fn merge_tools(app: &App, fmt: &Signal<Formatting>) -> View {
     row().items_center().child(main).child(picker("Merge options", trigger, items))
 }
 
+fn freeze_menu(app: &App) -> View {
+    let app = app.clone();
+    component(move |cx| {
+        let frozen = cx.state(false);
+        let effect = {
+            let (app, frozen) = (app.clone(), frozen.clone());
+            cx.runtime().effect(move || {
+                app.revision.get();
+                app.sheet.get();
+                let now = app.frozen();
+                if frozen.with_untracked(|f| *f != now) {
+                    frozen.set(now);
+                }
+            })
+        };
+        cx.retain(effect);
+        let item = |label: &str, how: Freeze| {
+            let app = app.clone();
+            menu_item(label).on_click(move || app.freeze(how))
+        };
+        let lit = frozen.clone();
+        let trigger = button()
+            .child(
+                row()
+                    .items_center()
+                    .gap(2.)
+                    .h_full()
+                    .child(div().child(icon(Icon::Snowflake, 16.)).reactive_style(move || {
+                        Styles::new().text_color(if frozen.get() { theme::accent() } else { theme::ink() })
+                    }))
+                    .child(div().text_color(theme::muted()).child(icon(Icon::ChevronDown, 12.))),
+            )
+            .h(28.)
+            .px(6.)
+            .rounded(4.)
+            .border(0.)
+            .reactive_style(move || {
+                let bg: Themed<Color> = if lit.get() { theme::accent_soft().into() } else { rgba(0).into() };
+                Styles::new().bg(bg)
+            })
+            .hover(|s| s.bg(theme::hover()))
+            .active(|s| s.bg(theme::press()));
+        let items = vec![
+            item("Freeze panes", Freeze::Selection),
+            item("Freeze top row", Freeze::TopRow),
+            item("Freeze first column", Freeze::FirstColumn),
+            item("Unfreeze panes", Freeze::Off),
+        ];
+        menu("Freeze panes", cx.state(false), trigger.tooltip("Freeze panes")).children(items)
+    })
+}
+
 pub fn toolbar(app: &App) -> View {
     let app = app.clone();
     component(move |cx| {
@@ -426,7 +479,9 @@ pub fn toolbar(app: &App) -> View {
                     .child(wrap)
                     .child(merge_tools(&app, &fmt))
                     .child(divider())
-                    .child(number_picker(&app, &fmt)),
+                    .child(number_picker(&app, &fmt))
+                    .child(divider())
+                    .child(freeze_menu(&app)),
             )
             .child(div().w_full().h(1.).bg(theme::hairline()))
     })

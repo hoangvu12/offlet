@@ -21,6 +21,7 @@ mod xlsx {
     pub mod clipboard;
     pub mod find;
     pub mod format;
+    pub mod freeze;
     pub mod geometry;
     pub mod grid;
     pub mod html;
