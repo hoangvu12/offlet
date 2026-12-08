@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use zgx::compose::prelude::*;
@@ -127,18 +127,6 @@ fn banner(app: &App, problem: Problem) -> View {
         }))
 }
 
-fn place(path: &Path) -> String {
-    let parent = path.parent().unwrap_or(path);
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    let inside = home.as_deref().and_then(|h| parent.strip_prefix(h).ok());
-    match inside {
-        Some(rest) if !rest.as_os_str().is_empty() => {
-            rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join(" › ")
-        }
-        _ => parent.display().to_string(),
-    }
-}
-
 fn when(opened: u64) -> String {
     let offset = zgx::local_time::offset() as i64;
     let local = |secs: i64| secs + offset;
@@ -173,6 +161,7 @@ fn civil(days: i64) -> (i64, usize, i64) {
 
 fn recent_row(app: &App, path: PathBuf, opened: u64) -> View {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let folder = path.parent().unwrap_or(&path).display().to_string();
     let target = path.clone();
     let app = app.clone();
     button()
@@ -188,7 +177,7 @@ fn recent_row(app: &App, path: PathBuf, opened: u64) -> View {
                         .min_w(0.)
                         .gap(2.)
                         .child(text(name).text_size(14.).text_color(theme::ink()).truncate())
-                        .child(text(place(&path)).text_size(12.).text_color(theme::muted()).truncate()),
+                        .child(text(folder.clone()).text_size(12.).text_color(theme::muted()).truncate().tooltip(folder)),
                 )
                 .child(text(when(opened)).text_size(12.).text_color(theme::muted())),
         )
