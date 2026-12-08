@@ -8,6 +8,7 @@ mod register;
 mod theme;
 mod ui;
 mod xlsx {
+    pub mod find;
     pub mod format;
     pub mod geometry;
     pub mod grid;

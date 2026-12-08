@@ -10,6 +10,7 @@ use zgx::text_layout::{FontFamily, FontStyle};
 use zgx::theme::Themes;
 
 use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, column_name, columns, rows, track_at};
+use super::find::{Mode, find_panel};
 use super::paint::paint;
 use crate::app::App;
 use crate::theme::{self, Palette, color};
@@ -263,6 +264,8 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
                         "i" => { app.toggle(StyleProperty::Italic); true }
                         "u" => { app.toggle_underline(); true }
                         "5" => { app.toggle(StyleProperty::Strikethrough); true }
+                        "f" => { app.open_find(Mode::Find); true }
+                        "h" => { app.open_find(Mode::Replace); true }
                         _ => false,
                     },
                     Key::Function(2) => { app.begin_edit(None); true }
@@ -307,7 +310,7 @@ pub fn grid(app: &App, themes: Rc<Themes>) -> View {
             }
         });
 
-    div().relative().w_full().h_full().overflow_hidden().child(canvas_view).child(editor(app))
+    div().relative().w_full().h_full().overflow_hidden().child(canvas_view).child(editor(app)).child(find_panel(app))
 }
 
 pub fn editor_keys(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
