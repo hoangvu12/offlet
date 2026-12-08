@@ -1,0 +1,17 @@
+[package]
+name = "offlet"
+version = "0.1.0"
+edition = "2024"
+description = "A small, fast native viewer and editor for office files"
+license = "Apache-2.0"
+repository = "https://github.com/hoangvu12/offlet"
+
+[dependencies]
+zgx = "0.2.1"
+zgx-desktop = "0.2.1"
+betteroffice-xlsx = { version = "0.6.0", default-features = false }
+betteroffice-xlsx-render = "0.6.0"
+winreg = "0.56.0"
+
+[profile.release]
+strip = true

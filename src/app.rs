@@ -1,0 +1,555 @@
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use betteroffice_xlsx::{
+    CalculationOptions, CellInput, CellRef, SheetId, Workbook, XlsxExportOptions, XlsxExportScope, XlsxSheetVisibility,
+};
+use zgx::platform::PlatformService;
+use zgx::compose::NodeHandle;
+use zgx::reactive::Signal;
+use zgx::widgets::Ui;
+use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, PromptLevel, PromptOptions, PromptResponse, TaskSpawner, WindowHandle};
+
+use crate::recent::{self, Recent};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Page {
+    Start,
+    Loading,
+    Viewer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Problem {
+    pub title: String,
+    pub body: String,
+    pub locked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Selection {
+    pub anchor: (u32, u32),
+    pub active: (u32, u32),
+}
+
+impl Selection {
+    pub fn at(row: u32, col: u32) -> Self {
+        Self { anchor: (row, col), active: (row, col) }
+    }
+
+    pub fn rows(&self) -> (u32, u32) {
+        (self.anchor.0.min(self.active.0), self.anchor.0.max(self.active.0))
+    }
+
+    pub fn cols(&self) -> (u32, u32) {
+        (self.anchor.1.min(self.active.1), self.anchor.1.max(self.active.1))
+    }
+
+    pub fn is_single(&self) -> bool {
+        self.anchor == self.active
+    }
+}
+
+pub struct Doc {
+    pub wb: Workbook,
+    pub path: PathBuf,
+}
+
+#[derive(Default)]
+pub struct Nodes {
+    pub grid: Option<NodeHandle>,
+    pub editor: Option<NodeHandle>,
+    pub platform: Option<Rc<PlatformService>>,
+}
+
+#[derive(Clone)]
+pub struct App {
+    pub page: Signal<Page>,
+    pub loading_name: Signal<String>,
+    pub problem: Signal<Option<Problem>>,
+    pub notice: Signal<Option<String>>,
+    pub recents: Signal<Vec<Recent>>,
+    pub doc: Rc<RefCell<Option<Doc>>>,
+    pub revision: Signal<u64>,
+    pub file_name: Signal<String>,
+    pub dirty: Signal<bool>,
+    pub sheet: Signal<u32>,
+    pub tabs: Signal<Vec<(u32, String)>>,
+    pub selection: Signal<Selection>,
+    pub scroll: Signal<(f32, f32)>,
+    pub zoom: Signal<f32>,
+    pub editing: Signal<bool>,
+    pub input: Signal<String>,
+    pub viewport: Rc<Cell<(f32, f32)>>,
+    pub nodes: Rc<RefCell<Nodes>>,
+    load_generation: Rc<Cell<u64>>,
+    window: WindowHandle,
+    dialogs: FileDialogs,
+    tasks: TaskSpawner,
+}
+
+fn options() -> CalculationOptions {
+    CalculationOptions::default()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+fn open_problem(name: &str, error: &betteroffice_xlsx::Error) -> Problem {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".xls") || lower.ends_with(".csv") {
+        return Problem {
+            title: format!("{name} isn't an .xlsx file"),
+            body: "Offlet opens .xlsx workbooks. Save it as .xlsx in the app that made it, then open it here.".into(),
+            locked: false,
+        };
+    }
+    if let betteroffice_xlsx::Error::Package(_) = error {
+        return Problem {
+            title: format!("{name} couldn't be opened"),
+            body: "It may be password-protected or damaged. Offlet can't open protected files yet; remove the password in the app that set it, then try again.".into(),
+            locked: true,
+        };
+    }
+    Problem { title: format!("{name} couldn't be opened"), body: error.to_string(), locked: false }
+}
+
+fn cell_text(value: &betteroffice_xlsx::CellValue) -> String {
+    use betteroffice_xlsx::CellValue;
+    match value {
+        CellValue::Empty => String::new(),
+        CellValue::Number { value } => value.to_string(),
+        CellValue::Text { value } => value.clone(),
+        CellValue::Bool { value } => if *value { "TRUE".into() } else { "FALSE".into() },
+        CellValue::Error { value } => value.as_str().to_string(),
+    }
+}
+
+impl App {
+    pub fn new(ui: &Ui, window: WindowHandle, dialogs: FileDialogs, tasks: TaskSpawner) -> Self {
+        Self {
+            page: ui.signal(Page::Start),
+            loading_name: ui.signal(String::new()),
+            problem: ui.signal(None),
+            notice: ui.signal(None),
+            recents: ui.signal(recent::load()),
+            doc: Rc::new(RefCell::new(None)),
+            revision: ui.signal(0),
+            file_name: ui.signal(String::new()),
+            dirty: ui.signal(false),
+            sheet: ui.signal(0),
+            tabs: ui.signal(Vec::new()),
+            selection: ui.signal(Selection::default()),
+            scroll: ui.signal((0., 0.)),
+            zoom: ui.signal(1.),
+            editing: ui.signal(false),
+            input: ui.signal(String::new()),
+            viewport: Rc::new(Cell::new((0., 0.))),
+            nodes: Rc::new(RefCell::new(Nodes::default())),
+            load_generation: Rc::new(Cell::new(0)),
+            window,
+            dialogs,
+            tasks,
+        }
+    }
+
+    pub fn sheet_id(&self) -> SheetId {
+        SheetId(self.sheet.get())
+    }
+
+    fn touch(&self) {
+        self.revision.set(self.revision.get().wrapping_add(1));
+    }
+
+    fn show_title(&self) {
+        let name = self.file_name.get();
+        let title = if name.is_empty() { "Offlet".to_string() } else { format!("{name} - Offlet") };
+        self.window.set_title(title);
+    }
+
+    pub fn choose_file(&self) {
+        let (app, dialogs) = (self.clone(), self.dialogs.clone());
+        self.tasks.spawn(async move {
+            let options = FileDialogOptions::new("Open").filter(FileFilter::new("Excel workbook", ["xlsx"]));
+            if let Ok(Some(path)) = dialogs.open_file(options).await {
+                app.open(path);
+            }
+        });
+    }
+
+    pub fn open(&self, path: PathBuf) {
+        let name = file_name(&path);
+        self.problem.set(None);
+        self.loading_name.set(name.clone());
+        self.page.set(Page::Loading);
+        let generation = self.load_generation.get() + 1;
+        self.load_generation.set(generation);
+
+        let (sender, mut receiver) = zgx::task::latest::<Result<Workbook, Problem>>();
+        let read_path = path.clone();
+        std::thread::spawn(move || {
+            let result = match std::fs::read(&read_path) {
+                Ok(bytes) => Workbook::open_recalculated(&bytes, options()).map_err(|e| open_problem(&name, &e)),
+                Err(e) => Err(Problem { title: format!("{name} couldn't be read"), body: e.to_string(), locked: false }),
+            };
+            sender.send(result);
+        });
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            let Some(result) = receiver.recv().await else { return };
+            if app.load_generation.get() != generation {
+                return;
+            }
+            match result {
+                Ok(wb) => app.show(wb, path),
+                Err(problem) => {
+                    app.problem.set(Some(problem));
+                    app.page.set(if app.doc.borrow().is_some() { Page::Viewer } else { Page::Start });
+                }
+            }
+        });
+    }
+
+    pub fn cancel_loading(&self) {
+        self.load_generation.set(self.load_generation.get() + 1);
+        self.page.set(if self.doc.borrow().is_some() { Page::Viewer } else { Page::Start });
+    }
+
+    fn show(&self, wb: Workbook, path: PathBuf) {
+        let active = wb.active_sheet();
+        let info = wb.sheet_info_for(active).ok();
+        self.tabs.set(info.as_ref().map(|i| visible_sheets(&wb, &i.sheet_names)).unwrap_or_default());
+        self.scroll.set(info.as_ref().map_or((0., 0.), |i| (i.initial_scroll_x, i.initial_scroll_y)));
+        self.file_name.set(file_name(&path));
+        self.recents.set(recent::remember(&path));
+        *self.doc.borrow_mut() = Some(Doc { wb, path });
+        self.sheet.set(active.0);
+        self.selection.set(Selection::at(0, 0));
+        self.editing.set(false);
+        self.dirty.set(false);
+        self.notice.set(None);
+        self.touch();
+        self.load_input();
+        self.show_title();
+        self.page.set(Page::Viewer);
+        self.focus_grid();
+    }
+
+    pub fn focus_grid(&self) {
+        if let Some(grid) = self.nodes.borrow().grid.clone() {
+            grid.focus();
+        }
+    }
+
+    pub fn load_input(&self) {
+        let (row, col) = self.selection.get().active;
+        let text = self.doc.borrow().as_ref().and_then(|d| d.wb.cell(self.sheet_id(), CellRef::new(row, col)).ok()).map_or_else(String::new, |cell| {
+            if cell.is_formula && !cell.input.starts_with('=') { format!("={}", cell.input) } else { cell.input }
+        });
+        self.input.set(text);
+    }
+
+    pub fn step_sheet(&self, by: i32) {
+        let next = self.tabs.with(|tabs| {
+            let at = tabs.iter().position(|(index, _)| *index == self.sheet.get())?;
+            let count = tabs.len() as i32;
+            Some(tabs[(at as i32 + by).rem_euclid(count) as usize].0)
+        });
+        if let Some(index) = next {
+            self.select_sheet(index);
+        }
+    }
+
+    pub fn select_sheet(&self, index: u32) {
+        if self.editing.get() {
+            self.commit_edit(None);
+        }
+        let info = self.doc.borrow().as_ref().and_then(|d| d.wb.sheet_info_for(SheetId(index)).ok());
+        self.sheet.set(index);
+        self.scroll.set(info.map_or((0., 0.), |i| (i.initial_scroll_x, i.initial_scroll_y)));
+        self.selection.set(Selection::at(0, 0));
+        self.load_input();
+        self.touch();
+        self.focus_grid();
+    }
+
+    pub fn begin_edit(&self, replace_with: Option<String>) {
+        match replace_with {
+            Some(text) => {
+                self.input.set(text);
+            }
+            None => self.load_input(),
+        }
+        self.editing.set(true);
+        let editor = self.nodes.borrow().editor.clone();
+        if let Some(editor) = editor {
+            editor.focus();
+            let end = self.input.with(|s| s.len());
+            editor.set_selection(end, end);
+        }
+    }
+
+    pub fn cancel_edit(&self) {
+        self.editing.set(false);
+        self.load_input();
+        self.focus_grid();
+    }
+
+    pub fn commit_edit(&self, then_move: Option<(i32, i32)>) {
+        let (row, col) = self.selection.get().active;
+        let text = self.input.get();
+        let outcome = self.doc.borrow_mut().as_mut().map(|d| d.wb.edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
+        self.editing.set(false);
+        match outcome {
+            Some(Ok(result)) if result.applied => {
+                self.dirty.set(true);
+                self.notice.set(None);
+                self.touch();
+            }
+            Some(Ok(_)) => {}
+            Some(Err(e)) => {
+                self.notice.set(Some(format!("Couldn't change that cell: {e}")));
+            }
+            None => {}
+        }
+        if let Some((dr, dc)) = then_move {
+            self.move_by(dr, dc, false);
+        } else {
+            self.load_input();
+        }
+        self.focus_grid();
+    }
+
+    pub fn select(&self, row: u32, col: u32, extend: bool) {
+        let mut selection = self.selection.get();
+        selection.active = (row, col);
+        if !extend {
+            selection.anchor = (row, col);
+        }
+        self.selection.set(selection);
+        self.load_input();
+    }
+
+    pub fn move_by(&self, dr: i32, dc: i32, extend: bool) {
+        let (row, col) = self.selection.get().active;
+        let row = (row as i64 + dr as i64).clamp(0, 1_048_575) as u32;
+        let col = (col as i64 + dc as i64).clamp(0, 16_383) as u32;
+        self.select(row, col, extend);
+        self.reveal(row, col);
+    }
+
+    pub fn reveal(&self, row: u32, col: u32) {
+        let zoom = self.zoom.get();
+        let (vw, vh) = self.viewport.get();
+        let (vw, vh) = (vw / zoom, vh / zoom);
+        let doc = self.doc.borrow();
+        let Some(doc) = doc.as_ref() else { return };
+        let sheet = self.sheet_id();
+        let (Ok(rect), Ok(info)) = (doc.wb.cell_rect(sheet, CellRef::new(row, col)), doc.wb.sheet_info_for(sheet)) else { return };
+        let frozen_x = doc.wb.cell_rect(sheet, CellRef::new(0, info.frozen_cols)).map_or(0., |r| r.x);
+        let frozen_y = doc.wb.cell_rect(sheet, CellRef::new(info.frozen_rows, 0)).map_or(0., |r| r.y);
+        let (mut sx, mut sy) = self.scroll.get();
+        if col >= info.frozen_cols {
+            let x = rect.x - frozen_x;
+            let room = vw - frozen_x;
+            if x < sx { sx = x } else if x + rect.w > sx + room { sx = x + rect.w - room }
+        }
+        if row >= info.frozen_rows {
+            let y = rect.y - frozen_y;
+            let room = vh - frozen_y;
+            if y < sy { sy = y } else if y + rect.h > sy + room { sy = y + rect.h - room }
+        }
+        self.scroll.set((sx.max(0.), sy.max(0.)));
+    }
+
+    pub fn scroll_by(&self, dx: f32, dy: f32) {
+        let (x, y) = self.scroll.get();
+        self.scroll.set(((x + dx).max(0.), (y + dy).max(0.)));
+    }
+
+    pub fn set_zoom(&self, zoom: f32) {
+        self.zoom.set((zoom * 10.).round().clamp(5., 40.) / 10.);
+    }
+
+    pub fn undo(&self, redo: bool) {
+        let result = self.doc.borrow_mut().as_mut().map(|d| if redo { d.wb.redo(options()) } else { d.wb.undo(options()) });
+        if let Some(Ok(r)) = result
+            && r.applied
+        {
+            self.dirty.set(true);
+            self.touch();
+            self.load_input();
+        }
+    }
+
+    pub fn clear_selection(&self) {
+        let selection = self.selection.get();
+        let (r0, r1) = selection.rows();
+        let (c0, c1) = selection.cols();
+        let edits: Vec<CellInput> = (r0..=r1)
+            .flat_map(|row| (c0..=c1).map(move |col| CellInput { cell: CellRef::new(row, col), input: String::new() }))
+            .take(100_000)
+            .collect();
+        self.apply_inputs(&edits);
+    }
+
+    fn apply_inputs(&self, edits: &[CellInput]) {
+        let sheet = self.sheet_id();
+        let result = self.doc.borrow_mut().as_mut().map(|d| d.wb.edit_cells(sheet, edits, options()));
+        match result {
+            Some(Ok(r)) if r.applied => {
+                self.dirty.set(true);
+                self.touch();
+                self.load_input();
+            }
+            Some(Err(e)) => {
+                self.notice.set(Some(format!("Couldn't change those cells: {e}")));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn copy(&self) {
+        let selection = self.selection.get();
+        let (r0, r1) = selection.rows();
+        let (c0, c1) = selection.cols();
+        let doc = self.doc.borrow();
+        let Some(sheet) = doc.as_ref().and_then(|d| d.wb.sheet(self.sheet_id()).ok()) else { return };
+        let mut tsv = String::new();
+        for row in r0..=r1.min(r0 + 10_000) {
+            let line: Vec<String> = (c0..=c1)
+                .map(|col| sheet.cell(CellRef::new(row, col)).map_or_else(String::new, |c| cell_text(&c.value)))
+                .collect();
+            tsv.push_str(&line.join("\t"));
+            tsv.push_str("\r\n");
+        }
+        drop(doc);
+        if let Some(platform) = self.nodes.borrow().platform.clone() {
+            platform.0.set_clipboard_text(tsv);
+        }
+    }
+
+    pub fn paste(&self) {
+        let Some(text) = self.nodes.borrow().platform.clone().and_then(|p| p.0.clipboard_text()) else { return };
+        let (row, col) = self.selection.get().active;
+        let edits: Vec<CellInput> = text
+            .trim_end_matches(['\r', '\n'])
+            .split('\n')
+            .enumerate()
+            .flat_map(|(i, line)| {
+                line.trim_end_matches('\r').split('\t').enumerate().map(move |(j, value)| CellInput {
+                    cell: CellRef::new(row + i as u32, col + j as u32),
+                    input: value.to_string(),
+                })
+            })
+            .collect();
+        self.apply_inputs(&edits);
+    }
+
+    fn write(&self, path: &Path) -> Result<(), String> {
+        let bytes = {
+            let doc = self.doc.borrow();
+            let doc = doc.as_ref().ok_or("No workbook is open")?;
+            doc.wb.save().map_err(|e| e.to_string())?
+        };
+        let temp = path.with_extension("xlsx.offlet-saving");
+        std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            e.to_string()
+        })
+    }
+
+    pub fn save(&self) {
+        if self.editing.get() {
+            self.commit_edit(None);
+        }
+        let Some(path) = self.doc.borrow().as_ref().map(|d| d.path.clone()) else { return };
+        match self.write(&path) {
+            Ok(()) => {
+                self.dirty.set(false);
+                self.notice.set(None);
+            }
+            Err(e) => {
+                self.notice.set(Some(format!("Couldn't save: {e}")));
+            }
+        }
+    }
+
+    pub fn save_as(&self) {
+        if self.editing.get() {
+            self.commit_edit(None);
+        }
+        let Some(current) = self.doc.borrow().as_ref().map(|d| d.path.clone()) else { return };
+        let (app, dialogs) = (self.clone(), self.dialogs.clone());
+        self.tasks.spawn(async move {
+            let mut options = FileDialogOptions::new("Save as").filter(FileFilter::new("Excel workbook", ["xlsx"])).file_name(file_name(&current));
+            if let Some(dir) = current.parent() {
+                options = options.directory(dir.to_path_buf());
+            }
+            let Ok(Some(mut path)) = dialogs.save_file(options).await else { return };
+            if path.extension().is_none() {
+                path.set_extension("xlsx");
+            }
+            match app.write(&path) {
+                Ok(()) => {
+                    if let Some(doc) = app.doc.borrow_mut().as_mut() {
+                        doc.path = path.clone();
+                    }
+                    app.file_name.set(file_name(&path));
+                    app.recents.set(recent::remember(&path));
+                    app.dirty.set(false);
+                    app.notice.set(None);
+                    app.show_title();
+                }
+                Err(e) => {
+                    app.notice.set(Some(format!("Couldn't save: {e}")));
+                }
+            }
+        });
+    }
+
+    pub fn ask_before_close(&self) -> bool {
+        if !self.dirty.get() {
+            return true;
+        }
+        let (app, dialogs) = (self.clone(), self.dialogs.clone());
+        self.tasks.spawn(async move {
+            let question = PromptOptions::new("Offlet", format!("Save changes to {}?", app.file_name.get()))
+                .buttons(PromptButtons::YesNoCancel)
+                .level(PromptLevel::Warning);
+            match dialogs.prompt(question).await {
+                Ok(PromptResponse::Yes) => {
+                    app.save();
+                    if !app.dirty.get() {
+                        app.window.close();
+                    }
+                }
+                Ok(PromptResponse::No) => app.window.close(),
+                _ => {}
+            }
+        });
+        false
+    }
+}
+
+fn visible_sheets(wb: &Workbook, names: &[String]) -> Vec<(u32, String)> {
+    let options = XlsxExportOptions {
+        scope: Some((0..names.len() as u32).map(|sheet| XlsxExportScope { sheet, range: Some("A1".into()) }).collect()),
+        include_hidden_sheets: Some(true),
+        include_defined_names: Some(false),
+        ..Default::default()
+    };
+    let hidden: Vec<bool> = match wb.export_structured(&options) {
+        Ok(Ok(export)) if export.content.sheets.len() == names.len() => export
+            .content
+            .sheets
+            .iter()
+            .map(|sheet| matches!(sheet.visibility, XlsxSheetVisibility::Hidden | XlsxSheetVisibility::VeryHidden))
+            .collect(),
+        _ => vec![false; names.len()],
+    };
+    (0..names.len() as u32).zip(names.iter().cloned()).filter(|(i, _)| !hidden[*i as usize]).collect()
+}

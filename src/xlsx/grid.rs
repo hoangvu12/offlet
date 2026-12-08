@@ -1,0 +1,371 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use betteroffice_xlsx::{CellRef, GridMeta, SheetId, Viewport};
+use zgx::canvas::{CanvasText, Path, Stroke, TextAnchor, TextBaseline};
+use zgx::compose::prelude::*;
+use zgx::input::{EventPhase, InputEvent, Key, PointerButton};
+use zgx::scene::Rect;
+use zgx::text_layout::{FontFamily, FontStyle};
+use zgx::theme::Themes;
+
+use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, cell_name, column_name, columns, rows, track_at};
+use super::paint::paint;
+use crate::app::App;
+use crate::theme::{self, Palette, color};
+
+const LAST_ROW: u32 = 1_048_575;
+const LAST_COL: u32 = 16_383;
+
+pub fn cell_box(app: &App, row: u32, col: u32) -> Option<(f32, f32, f32, f32)> {
+    let doc = app.doc.borrow();
+    let wb = &doc.as_ref()?.wb;
+    let sheet = app.sheet_id();
+    let rect = wb.cell_rect(sheet, CellRef::new(row, col)).ok()?;
+    let info = wb.sheet_info_for(sheet).ok()?;
+    let (sx, sy) = app.scroll.get();
+    let zoom = app.zoom.get();
+    let x = if col < info.frozen_cols { rect.x } else { rect.x - sx };
+    let y = if row < info.frozen_rows { rect.y } else { rect.y - sy };
+    Some((HEAD_W + x * zoom, HEAD_H + y * zoom, rect.w * zoom, rect.h * zoom))
+}
+
+fn ui_text(text: String, x: f32, y: f32, size: f32, color: zgx::scene::Color, bold: bool, anchor: TextAnchor) -> CanvasText {
+    CanvasText {
+        text: text.into(),
+        x,
+        y,
+        size,
+        color,
+        font: FontStyle { family: FontFamily::Named("Segoe UI".into()), weight: if bold { 600 } else { 400 }, ..Default::default() },
+        anchor,
+        baseline: TextBaseline::Top,
+        known_size: Default::default(),
+        width: f32::INFINITY,
+    }
+}
+
+fn hairline(canvas: &mut Canvas, from: (f32, f32), to: (f32, f32), c: zgx::scene::Color) {
+    if let Ok(line) = Path::line(Point::new(from.0, from.1), Point::new(to.0, to.1)) {
+        canvas.stroke(line, c, Stroke { width: 1., ..Default::default() });
+    }
+}
+
+fn headers(canvas: &mut Canvas, grid: &GridMeta, size: (f32, f32), p: &Palette, rows_on: (u32, u32), cols_on: (u32, u32)) {
+    let (w, h) = size;
+    canvas.fill(Path::rectangle(Rect::new(HEAD_W, 0., w - HEAD_W, HEAD_H)), color(p.header_cell));
+    canvas.fill(Path::rectangle(Rect::new(0., HEAD_H, HEAD_W, h - HEAD_H)), color(p.header_cell));
+    for t in columns(grid) {
+        let x = HEAD_W + t.start;
+        if x + t.size < HEAD_W || x > w {
+            continue;
+        }
+        let on = t.index >= cols_on.0 && t.index <= cols_on.1;
+        if on {
+            canvas.fill(Path::rectangle(Rect::new(x.max(HEAD_W), 0., (x + t.size).min(w) - x.max(HEAD_W), HEAD_H)), color(p.header_cell_active));
+        }
+        if t.size > 14. {
+            let fg = color(if on { p.accent } else { p.muted });
+            canvas.text(ui_text(column_name(t.index), x + t.size / 2., 4., 12., fg, on, TextAnchor::Center));
+        }
+        hairline(canvas, (x + t.size - 0.5, 0.), (x + t.size - 0.5, HEAD_H), color(p.hairline));
+    }
+    for t in rows(grid) {
+        let y = HEAD_H + t.start;
+        if y + t.size < HEAD_H || y > h {
+            continue;
+        }
+        let on = t.index >= rows_on.0 && t.index <= rows_on.1;
+        if on {
+            canvas.fill(Path::rectangle(Rect::new(0., y.max(HEAD_H), HEAD_W, (y + t.size).min(h) - y.max(HEAD_H))), color(p.header_cell_active));
+        }
+        if t.size > 10. {
+            let fg = color(if on { p.accent } else { p.muted });
+            canvas.text(ui_text((t.index + 1).to_string(), HEAD_W / 2., y + (t.size - 16.) / 2., 12., fg, on, TextAnchor::Center));
+        }
+        hairline(canvas, (0., y + t.size - 0.5), (HEAD_W, y + t.size - 0.5), color(p.hairline));
+    }
+    canvas.fill(Path::rectangle(Rect::new(0., 0., HEAD_W, HEAD_H)), color(p.header_cell));
+    hairline(canvas, (0., HEAD_H - 0.5), (w, HEAD_H - 0.5), color(p.hairline));
+    hairline(canvas, (HEAD_W - 0.5, 0.), (HEAD_W - 0.5, h), color(p.hairline));
+}
+
+fn cut(r: (f32, f32, f32, f32), w: f32, h: f32) -> Option<Rect> {
+    let (x0, y0) = (r.0.max(HEAD_W), r.1.max(HEAD_H));
+    let (x1, y1) = ((r.0 + r.2).min(w), (r.1 + r.3).min(h));
+    (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
+fn selection(canvas: &mut Canvas, app: &App, size: (f32, f32), p: &Palette) {
+    let (w, h) = size;
+    let s = app.selection.get();
+    let (r0, r1) = s.rows();
+    let (c0, c1) = s.cols();
+    let accent = color(p.accent);
+    if !s.is_single()
+        && let (Some(a), Some(b)) = (cell_box(app, r0, c0), cell_box(app, r1.min(r0 + 2000), c1.min(c0 + 500)))
+    {
+        let range = (a.0, a.1, b.0 + b.2 - a.0, b.1 + b.3 - a.1);
+        if let Some(r) = cut(range, w, h) {
+            let zgx::scene::Color(cr, cg, cb, _) = accent;
+            canvas.fill(Path::rectangle(r), zgx::scene::Color(cr, cg, cb, 31));
+            canvas.stroke(Path::rectangle(r), accent, Stroke { width: 1., ..Default::default() });
+        }
+    }
+    if app.editing.get() {
+        return;
+    }
+    if let Some(cell) = cell_box(app, s.active.0, s.active.1)
+        && let Some(r) = cut((cell.0 - 1., cell.1 - 1., cell.2 + 1., cell.3 + 1.), w, h)
+    {
+        canvas.stroke(Path::rectangle(r), accent, Stroke { width: 2., ..Default::default() });
+    }
+}
+
+pub fn grid(app: &App, themes: Rc<Themes>) -> View {
+    let shown: Rc<RefCell<Option<GridMeta>>> = Rc::default();
+    let bounds: Rc<Cell<Rect>> = Rc::new(Cell::new(Rect::new(0., 0., 0., 0.)));
+    let dragging = Rc::new(Cell::new(false));
+
+    let draw = {
+        let (app, shown) = (app.clone(), shown.clone());
+        move |(w, h): (f32, f32)| {
+            app.revision.get();
+            let sheet = app.sheet.get();
+            let (sx, sy) = app.scroll.get();
+            let zoom = app.zoom.get();
+            app.selection.get();
+            app.editing.get();
+            let palette = theme::current(&themes);
+            app.viewport.set((w - HEAD_W, h - HEAD_H));
+
+            let mut canvas = Canvas::new();
+            canvas.fill(Path::rectangle(Rect::new(0., 0., w, h)), rgb(0xFFFFFF));
+            let doc = app.doc.borrow();
+            let Some(doc) = doc.as_ref() else { return canvas };
+            let viewport = Viewport { x: sx, y: sy, width: (w - HEAD_W) / zoom, height: (h - HEAD_H) / zoom };
+            let Ok(mut list) = doc.wb.display_list_for(SheetId(sheet), &viewport) else { return canvas };
+            if zoom != 1. {
+                list = xlsx_render::scaled(list, zoom);
+            }
+            paint(&mut canvas, &list.commands, HEAD_W, HEAD_H);
+            selection(&mut canvas, &app, (w, h), &palette);
+            let s = app.selection.get();
+            headers(&mut canvas, &list.grid, (w, h), &palette, s.rows(), s.cols());
+            *shown.borrow_mut() = Some(list.grid);
+            canvas
+        }
+    };
+
+    let hit = {
+        let (shown, bounds) = (shown.clone(), bounds.clone());
+        move |x: f32, y: f32| -> Option<(Option<u32>, Option<u32>)> {
+            let b = bounds.get();
+            let (lx, ly) = (x - b.x, y - b.y);
+            let grid = shown.borrow();
+            let grid = grid.as_ref()?;
+            let row = (ly >= HEAD_H).then(|| track_at(rows(grid), ly - HEAD_H).map(|t| t.index)).flatten();
+            let col = (lx >= HEAD_W).then(|| track_at(columns(grid), lx - HEAD_W).map(|t| t.index)).flatten();
+            Some((row, col))
+        }
+    };
+
+    let events = {
+        let app = app.clone();
+        move |e: &mut zgx::input::EventContext| match e.event.clone() {
+            InputEvent::PointerDown { x, y, button: PointerButton::Primary } => {
+                let Some((row, col)) = hit(x, y) else { return };
+                if app.editing.get() {
+                    app.commit_edit(None);
+                }
+                let extend = e.pointer_modifiers().shift;
+                match (row, col) {
+                    (Some(r), Some(c)) => {
+                        app.select(r, c, extend);
+                        if e.click_count() == 2 {
+                            app.begin_edit(None);
+                            return;
+                        }
+                    }
+                    (None, Some(c)) => {
+                        app.select(0, c, extend);
+                        app.selection.mutate(|s| {
+                            if !extend {
+                                s.anchor = (0, c);
+                            }
+                            s.active = (LAST_ROW, c);
+                            true
+                        });
+                    }
+                    (Some(r), None) => {
+                        app.select(r, 0, extend);
+                        app.selection.mutate(|s| {
+                            if !extend {
+                                s.anchor = (r, 0);
+                            }
+                            s.active = (r, LAST_COL);
+                            true
+                        });
+                    }
+                    (None, None) => {
+                        app.selection.set(crate::app::Selection { anchor: (0, 0), active: (LAST_ROW, LAST_COL) });
+                    }
+                }
+                e.focus();
+                e.capture_pointer();
+                dragging.set(true);
+            }
+            InputEvent::PointerMove { x, y } if dragging.get() => {
+                if let Some((Some(r), Some(c))) = hit(x, y) {
+                    let s = app.selection.get();
+                    if s.active != (r, c) {
+                        app.selection.set(crate::app::Selection { anchor: s.anchor, active: (r, c) });
+                    }
+                }
+            }
+            InputEvent::PointerUp { .. } => {
+                dragging.set(false);
+                e.release_pointer();
+            }
+            InputEvent::Scroll { delta_x, delta_y, .. } => {
+                let zoom = app.zoom.get();
+                if e.pointer_modifiers().control {
+                    app.set_zoom(zoom * if delta_y < 0. { 1.1 } else { 1. / 1.1 });
+                } else if e.pointer_modifiers().shift && delta_x == 0. {
+                    app.scroll_by(delta_y / zoom, 0.);
+                } else {
+                    app.scroll_by(delta_x / zoom, delta_y / zoom);
+                }
+            }
+            InputEvent::KeyDown { key, modifiers, .. } => {
+                let shift = modifiers.shift;
+                let page = (app.viewport.get().1 / (20. * app.zoom.get())).max(1.) as i32;
+                let handled = match key {
+                    Key::ArrowUp => { app.move_by(-1, 0, shift); true }
+                    Key::ArrowDown => { app.move_by(1, 0, shift); true }
+                    Key::ArrowLeft => { app.move_by(0, -1, shift); true }
+                    Key::ArrowRight => { app.move_by(0, 1, shift); true }
+                    Key::PageUp if !modifiers.control => { app.move_by(-page, 0, shift); true }
+                    Key::PageDown if !modifiers.control => { app.move_by(page, 0, shift); true }
+                    Key::Tab => { app.move_by(0, if shift { -1 } else { 1 }, false); true }
+                    Key::Enter => { app.move_by(if shift { -1 } else { 1 }, 0, false); true }
+                    Key::Home => {
+                        let (row, _) = app.selection.get().active;
+                        let row = if modifiers.control { 0 } else { row };
+                        app.select(row, 0, shift);
+                        app.reveal(row, 0);
+                        true
+                    }
+                    Key::Function(2) => { app.begin_edit(None); true }
+                    Key::Delete | Key::Backspace => {
+                        if key == Key::Backspace && app.selection.get().is_single() {
+                            app.begin_edit(Some(String::new()));
+                        } else {
+                            app.clear_selection();
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    e.prevent_default();
+                    e.stop_propagation();
+                }
+            }
+            InputEvent::Text(text) if !text.chars().any(char::is_control) => {
+                app.begin_edit(Some(text));
+                e.stop_propagation();
+            }
+            _ => {}
+        }
+    };
+
+    let canvas_view = canvas(draw)
+        .w_full()
+        .h_full()
+        .focusable(true)
+        .on_mount({
+            let app = app.clone();
+            move |handle| app.nodes.borrow_mut().grid = Some(handle)
+        })
+        .on_event({
+            let app = app.clone();
+            move |e| {
+                if let Some(r) = app.nodes.borrow().grid.as_ref().and_then(|h| h.window_bounds()) {
+                    bounds.set(r);
+                }
+                events(e)
+            }
+        });
+
+    div().relative().w_full().h_full().overflow_hidden().child(canvas_view).child(editor(app))
+}
+
+pub fn editor_keys(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
+    let app = app.clone();
+    move |e| {
+        if e.phase != EventPhase::Capture {
+            if let InputEvent::Focus = e.event
+                && !app.editing.get()
+            {
+                app.editing.set(true);
+            }
+            return;
+        }
+        let InputEvent::KeyDown { key, modifiers, .. } = &e.event else { return };
+        let action = match key {
+            Key::Enter => Some(Some((if modifiers.shift { -1 } else { 1 }, 0))),
+            Key::Tab => Some(Some((0, if modifiers.shift { -1 } else { 1 }))),
+            Key::Escape => Some(None),
+            _ => None,
+        };
+        if let Some(step) = action {
+            e.prevent_default();
+            e.stop_propagation();
+            match step {
+                Some(step) => app.commit_edit(Some(step)),
+                None => app.cancel_edit(),
+            }
+        }
+    }
+}
+
+fn editor(app: &App) -> View {
+    let place = {
+        let app = app.clone();
+        move || {
+            app.revision.get();
+            app.scroll.get();
+            app.zoom.get();
+            let editing = app.editing.get();
+            let (row, col) = app.selection.get().active;
+            match cell_box(&app, row, col).filter(|_| editing) {
+                Some((x, y, w, h)) => Styles::new().left(x - 1.).top(y - 1.).min_w(w + 1.).h(h + 1.).visible(),
+                None => Styles::new().left(-10_000.).top(0.).w(10.).h(10.).invisible(),
+            }
+        }
+    };
+    let text_size = {
+        let app = app.clone();
+        move || Styles::new().text_size(14.67 * app.zoom.get())
+    };
+    text_input(cell_name(0, 0), app.input.clone())
+        .absolute()
+        .px(3.)
+        .bg(rgb(0xFFFFFF))
+        .text_color(rgb(0x000000))
+        .font_family("Calibri")
+        .border(2.)
+        .border_color(theme::accent())
+        .rounded(0.)
+        .reactive_style(move || {
+            let mut style = place();
+            style.merge(&text_size());
+            style
+        })
+        .on_mount({
+            let app = app.clone();
+            move |handle| app.nodes.borrow_mut().editor = Some(handle)
+        })
+        .on_event(editor_keys(app))
+}
