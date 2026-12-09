@@ -24,7 +24,6 @@ pub enum Edit {
     Insert { at: usize, kind: Kind, depth: u8, spans: Vec<Span> },
     Remove { at: usize },
     Retype { at: usize, kind: Kind, depth: u8 },
-    Move { from: usize, to: usize },
 }
 
 pub struct Blocks {
@@ -79,11 +78,69 @@ impl Blocks {
     }
 
     pub fn apply(&mut self, edit: Edit) {
+        self.apply_all(vec![edit]);
+    }
+
+    pub fn apply_all(&mut self, edits: Vec<Edit>) {
         let empties = self.empties.clone();
-        let typing = if let Edit::Text { at, .. } = edit { Some(at) } else { None };
+        let typing = match edits.as_slice() {
+            [Edit::Text { at, .. }] => Some(*at),
+            _ => None,
+        };
         let mut log = Log::new();
+        for edit in edits {
+            self.one(edit, &mut log);
+        }
+        self.record(log, empties, typing);
+    }
+
+    pub fn replace_source(&mut self, source: &str) {
+        let empties = self.empties.clone();
+        let mut log = Log::new();
+        let p = common_prefix(&self.text, source);
+        let s = common_suffix(&self.text[p..], &source[p..]);
+        self.splice(p..self.text.len() - s, &source[p..source.len() - s], &mut log);
+        self.empties.clear();
+        self.reparse();
+        self.record(log, empties, None);
+    }
+
+    pub fn seal(&mut self) {
+        if let Some(last) = self.undo.last_mut() {
+            last.typing = None;
+        }
+    }
+
+    pub fn markdown(&self, from: (usize, usize), to: (usize, usize)) -> String {
+        if from.0 == to.0 && (from.1 > 0 || to.1 < self.plain(to.0).len()) {
+            return self.house.inline(&cut(self.spans(from.0), from.1, to.1), false);
+        }
+        let mut out = String::new();
+        let mut before: Option<&Kind> = None;
+        for at in from.0..=to.0 {
+            let block = &self.blocks[at];
+            let piece = if at == from.0 && from.1 > 0 {
+                format!("{}\n", self.house.inline(&cut(self.spans(at), from.1, usize::MAX), false))
+            } else if at == to.0 && to.1 < self.plain(at).len() {
+                self.house.block("", &block.kind, &cut(self.spans(at), 0, to.1))
+            } else if block.source.is_empty() {
+                self.house.block("", &block.kind, &[])
+            } else {
+                let source = &self.text[line_start(&self.text, block.source.start)..block.source.end];
+                if source.ends_with('\n') { source.to_string() } else { format!("{source}\n") }
+            };
+            if before.is_some_and(|before| needs_blank(before, &block.kind)) {
+                out.push('\n');
+            }
+            out.push_str(&piece);
+            before = Some(&block.kind);
+        }
+        out
+    }
+
+    fn one(&mut self, edit: Edit, log: &mut Log) {
         match edit {
-            Edit::Text { at, spans } => self.set_text(at, &spans, &mut log),
+            Edit::Text { at, spans } => self.set_text(at, &spans, log),
             Edit::Split { at, offset } => {
                 let (left, right) = split(self.spans(at), offset);
                 let block = &self.blocks[at];
@@ -92,20 +149,22 @@ impl Blocks {
                     Kind::Numbered(n) => Kind::Numbered(n + 1),
                     kind => kind.clone(),
                 };
-                self.insert(at + 1, &kind, block.depth, &right, &mut log);
-                self.set_text(at, &left, &mut log);
+                self.insert(at + 1, &kind, block.depth, &right, log);
+                self.set_text(at, &left, log);
             }
             Edit::Merge { at } => {
                 let mut spans = self.spans(at - 1);
                 spans.extend(self.spans(at));
-                self.remove(at, &mut log);
-                self.set_text(at - 1, &spans, &mut log);
+                self.remove(at, log);
+                self.set_text(at - 1, &spans, log);
             }
-            Edit::Insert { at, kind, depth, spans } => self.insert(at, &kind, depth, &spans, &mut log),
-            Edit::Remove { at } => self.remove(at, &mut log),
-            Edit::Retype { at, kind, depth } => self.retype(at, &kind, depth, &mut log),
-            Edit::Move { from, to } => self.relocate(from, to, &mut log),
+            Edit::Insert { at, kind, depth, spans } => self.insert(at, &kind, depth, &spans, log),
+            Edit::Remove { at } => self.remove(at, log),
+            Edit::Retype { at, kind, depth } => self.retype(at, &kind, depth, log),
         }
+    }
+
+    fn record(&mut self, log: Log, empties: Vec<Empty>, typing: Option<usize>) {
         if log.is_empty() && empties == self.empties {
             return;
         }
@@ -149,26 +208,6 @@ impl Blocks {
             text.pop();
         }
         if text.is_empty() { Vec::new() } else { vec![Span { text, style: Style::default(), link: None }] }
-    }
-
-    pub fn text(&self) -> String {
-        (0..self.blocks.len()).map(|at| self.plain(at)).collect::<Vec<_>>().join("\n")
-    }
-
-    pub fn locate(&self, offset: usize) -> (usize, usize) {
-        let mut start = 0;
-        for at in 0..self.blocks.len() {
-            let len = self.plain(at).len();
-            if offset <= start + len || at + 1 == self.blocks.len() {
-                return (at, (offset - start).min(len));
-            }
-            start += len + 1;
-        }
-        (0, 0)
-    }
-
-    pub fn offset(&self, at: usize, within: usize) -> usize {
-        (0..at).map(|i| self.plain(i).len() + 1).sum::<usize>() + within
     }
 
     fn plain(&self, at: usize) -> String {
@@ -543,39 +582,6 @@ impl Blocks {
         self.splice(self.line_of(at)..content.start, &format!("{before}{container}{}", self.house.marker(kind)), log);
         self.reparse();
     }
-
-    fn relocate(&mut self, from: usize, to: usize, log: &mut Log) {
-        if from == to {
-            return;
-        }
-        let block = self.blocks[from].clone();
-        let spans = self.spans(from);
-        let verbatim = (!block.source.is_empty() && block.depth == 0 && line_start(&self.text, block.source.start) == block.source.start)
-            .then(|| self.text[block.source.clone()].to_string());
-        self.remove(from, log);
-        if block.source.is_empty() {
-            self.insert(to, &block.kind, block.depth, &[], log);
-            return;
-        }
-        for empty in &mut self.empties {
-            if empty.at >= to {
-                empty.at += 1;
-            }
-        }
-        let deepest = self.prev(to).map_or(0, |prev| prev.depth + u8::from(is_item(&prev.kind) || prev.kind == Kind::Quote));
-        let depth = block.depth.min(deepest);
-        let container = self.container(to, depth);
-        let body = match verbatim {
-            Some(mut source) => {
-                if !source.ends_with('\n') {
-                    source.push('\n');
-                }
-                source
-            }
-            None => self.house.block(&container, &block.kind, &spans),
-        };
-        self.put(to, &block.kind, &container, body, log);
-    }
 }
 
 fn is_inline(kind: &Kind) -> bool {
@@ -607,6 +613,27 @@ fn split(spans: Vec<Span>, offset: usize) -> (Vec<Span>, Vec<Span>) {
         at = end;
     }
     (left, right)
+}
+
+pub fn cut(spans: Vec<Span>, from: usize, to: usize) -> Vec<Span> {
+    let (_, right) = split(spans, from);
+    split(right, to.saturating_sub(from)).0
+}
+
+pub fn common_prefix(a: &str, b: &str) -> usize {
+    let mut n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    while !a.is_char_boundary(n) || !b.is_char_boundary(n) {
+        n -= 1;
+    }
+    n
+}
+
+pub fn common_suffix(a: &str, b: &str) -> usize {
+    let mut n = a.bytes().rev().zip(b.bytes().rev()).take_while(|(x, y)| x == y).count();
+    while !a.is_char_boundary(a.len() - n) || !b.is_char_boundary(b.len() - n) {
+        n -= 1;
+    }
+    n
 }
 
 fn styled_chars<'a>(spans: impl Iterator<Item = &'a Span>) -> Vec<(char, Style, Option<String>)> {
@@ -787,7 +814,6 @@ mod tests {
                 Edit::Merge { at: 4 },
                 insert(2, Kind::Bullet, 0, "new item"),
                 retype(5, Kind::Quote, 0),
-                Edit::Move { from: 6, to: 1 },
                 insert(0, Kind::Paragraph, 0, ""),
             ];
             let count = edits.len();
@@ -967,13 +993,6 @@ mod tests {
     }
 
     #[test]
-    fn moved_blocks_keep_their_source_where_they_can() {
-        assert_eq!(edited("A\n\nB\n\nC\n", [Edit::Move { from: 0, to: 2 }]), "B\n\nC\n\nA\n");
-        assert_eq!(edited("- a\n- b\n- *c*\n", [Edit::Move { from: 2, to: 0 }]), "- *c*\n- a\n- b\n");
-        assert_eq!(edited("Para\n\n- a\n  - b\n", [Edit::Move { from: 2, to: 0 }]), "- b\n\nPara\n\n- a\n");
-    }
-
-    #[test]
     fn code_edits_keep_the_fence_and_indent() {
         assert_eq!(edited("```\nold\n```\n\nafter\n", [text(0, vec![plain("new\nlines")])]), "```\nnew\nlines\n```\n\nafter\n");
         assert_eq!(edited("1. x\n   ```\n   a\n   ```\n", [text(1, vec![plain("a\nb")])]), "1. x\n   ```\n   a\n   b\n   ```\n");
@@ -1012,17 +1031,4 @@ mod tests {
         assert_ne!(model.revision(), typed);
     }
 
-    #[test]
-    fn editor_offsets_map_to_blocks() {
-        let model = Blocks::new("# Head\n\nPara\n\n```\na\nb\n```\n\n---\n".into());
-        assert_eq!(model.text(), "Head\nPara\na\nb\n");
-        assert_eq!(model.locate(0), (0, 0));
-        assert_eq!(model.locate(4), (0, 4));
-        assert_eq!(model.locate(5), (1, 0));
-        assert_eq!(model.locate(12), (2, 2));
-        assert_eq!(model.locate(14), (3, 0));
-        for (at, within) in [(0, 2), (1, 4), (2, 3), (3, 0)] {
-            assert_eq!(model.locate(model.offset(at, within)), (at, within));
-        }
-    }
 }

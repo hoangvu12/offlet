@@ -535,7 +535,7 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             return;
         }
         let pdf = app.page.get() == Page::Viewer(Format::Pdf);
-        let document = app.page.get() == Page::Viewer(Format::Docx);
+        let document = matches!(app.page.get(), Page::Viewer(Format::Docx | Format::Markdown));
         let editable = matches!(app.page.get(), Page::Viewer(format) if format.editable());
         let editing = app.editing.get();
         let character = match key {
@@ -607,6 +607,6 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
             Page::Viewer(Format::Pptx) => crate::pptx::view::viewer(&body_app, themes.clone()),
             Page::Viewer(Format::Pdf) => pdf::view::viewer(&body_app.pdf, themes.clone()),
             Page::Viewer(Format::Docx) => docx::view::viewer(&body_app, themes.clone()),
-            Page::Viewer(Format::Markdown) => crate::markdown::view::viewer(&body_app),
+            Page::Viewer(Format::Markdown) => crate::markdown::view::viewer(&body_app, themes.clone()),
         })))
 }

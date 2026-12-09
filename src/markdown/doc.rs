@@ -72,7 +72,6 @@ fn split_endings(raw: &str) -> (String, Vec<&'static str>) {
     (text, endings)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "saving Markdown is wired up in M8"))]
 pub fn encode(text: &str, like: &Source) -> Vec<u8> {
     let old: Vec<&str> = like.text.split('\n').collect();
     let new: Vec<&str> = text.split('\n').collect();
@@ -107,7 +106,6 @@ fn majority(endings: &[&'static str]) -> &'static str {
     ["\r", "\r\n", "\n"].into_iter().max_by_key(|ending| endings.iter().filter(|e| *e == ending).count()).unwrap_or("\n")
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "saving Markdown is wired up in M8"))]
 pub fn changed_on_disk(path: &Path, source: &Source) -> bool {
     std::fs::read(path).map_or(true, |bytes| <[u8; 32]>::from(Sha256::digest(bytes)) != source.digest)
 }
