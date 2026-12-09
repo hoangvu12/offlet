@@ -100,7 +100,7 @@ fn replace_in(wb: &mut Workbook, targets: Vec<RangeTarget>, find: &Find) -> bett
 impl App {
     pub fn open_find(&self, mode: Mode) {
         if self.editing.get() {
-            self.commit_edit(None);
+            self.commit_edit();
         }
         self.find.mode.set(Some(mode));
         if let Some(input) = self.find.input.borrow().clone() {

@@ -15,7 +15,9 @@ use crate::pdf;
 use crate::pdf::layout::step;
 use crate::theme;
 use crate::xlsx::geometry::cell_name;
-use crate::xlsx::grid::{editor_keys, grid};
+use crate::xlsx::entry::{Field, editor_keys, mode_label};
+use crate::xlsx::grid::grid;
+use crate::xlsx::keys::ready_key;
 use crate::xlsx::sheets::sheet_tabs;
 use crate::xlsx::toolbar::toolbar;
 
@@ -394,7 +396,7 @@ fn formula_bar(app: &App) -> View {
         move || editing.get()
     };
     let fx_app = app.clone();
-    let fx = div().w(72.).h_full().child(switch(editing, move |on, _| {
+    let fx = div().w(72.).h_full().focus_on_press(false).child(switch(editing, move |on, _| {
         if on {
             let (cancel, confirm) = (fx_app.clone(), fx_app.clone());
             row()
@@ -404,21 +406,24 @@ fn formula_bar(app: &App) -> View {
                 .justify_center()
                 .gap(2.)
                 .child(icon_button("Cancel edit", Icon::Close, 24., move || cancel.cancel_edit()))
-                .child(icon_button("Confirm edit", Icon::Check, 24., move || confirm.commit_edit(None)).text_color(theme::accent()))
+                .child(icon_button("Confirm edit", Icon::Check, 24., move || confirm.commit_edit()).text_color(theme::accent()))
         } else {
             row().w_full().h_full().items_center().justify_center().child(text("fx").text_size(13.).text_color(theme::muted()))
         }
     }));
-    let input = text_input("Cell contents", app.input.clone())
+    let bar = app.nodes.clone();
+    let input = text_area("Cell contents", app.input.clone())
         .grow()
         .h_full()
         .px(4.)
+        .pt(6.)
         .bg(rgba(0))
         .border(0.)
         .font_family("Calibri")
         .text_size(14.67)
         .text_color(theme::ink())
-        .on_event(editor_keys(app));
+        .on_mount(move |handle| bar.borrow_mut().bar = Some(handle))
+        .on_event(editor_keys(app, Field::Bar));
     column()
         .w_full()
         .child(
@@ -427,7 +432,7 @@ fn formula_bar(app: &App) -> View {
                 .h(32.)
                 .bg(theme::paper())
                 .items_center()
-                .child(row().w(84.).h_full().items_center().px(12.).child(name))
+                .child(row().w(84.).h_full().items_center().px(12.).focus_on_press(false).child(name))
                 .child(div().w(1.).h_full().bg(theme::hairline()))
                 .child(fx)
                 .child(input),
@@ -442,6 +447,7 @@ fn bottom_bar(app: &App) -> View {
     };
     column()
         .w_full()
+        .focus_on_press(false)
         .child(div().w_full().h(1.).bg(theme::hairline()))
         .child(
             row()
@@ -452,6 +458,7 @@ fn bottom_bar(app: &App) -> View {
                 .pr(9.)
                 .child(sheet_tabs(app))
                 .child_when(notice, |message, _| text(message).text_size(12.).text_color(theme::danger()).truncate().px(16.))
+                .child(mode_label(app))
                 .child(zoom_controls(app)),
         )
 }
@@ -474,7 +481,7 @@ fn viewer(app: &App, themes: Rc<Themes>) -> View {
     column()
         .w_full()
         .h_full()
-        .child(toolbar(app))
+        .child(div().w_full().focus_on_press(false).child(toolbar(app)))
         .child(formula_bar(app))
         .child(div().grow().min_h(0.).w_full().child(grid(app, themes)))
         .child(bottom_bar(app))
@@ -496,10 +503,18 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             e.stop_propagation();
             return;
         }
+        let viewer = app.page.get() == Page::Viewer(Format::Xlsx);
+        if viewer && e.target == e.current_target && !app.editing.get() {
+            app.focus_grid();
+            if ready_key(&app, key, *modifiers) {
+                e.prevent_default();
+                e.stop_propagation();
+                return;
+            }
+        }
         if !modifiers.control {
             return;
         }
-        let viewer = app.page.get() == Page::Viewer(Format::Xlsx);
         let pdf = app.page.get() == Page::Viewer(Format::Pdf);
         let document = app.page.get() == Page::Viewer(Format::Docx);
         let editing = app.editing.get();
@@ -563,7 +578,7 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
             platform_nodes.borrow_mut().platform = cx.try_service::<PlatformService>();
             div()
         }))
-        .child(div().w_full().child_when(not_presenting, move |_, _| title_bar(&bar_app)))
+        .child(div().w_full().focus_on_press(false).child_when(not_presenting, move |_, _| title_bar(&bar_app)))
         .child(div().w_full().child_when(viewer_problem, move |p, _| div().w_full().p(8.).bg(theme::chrome()).child(banner(&banner_app, p))))
         .child(div().grow().min_h(0.).w_full().child(switch(page, move |page, _| match page {
             Page::Start => start(&body_app),
