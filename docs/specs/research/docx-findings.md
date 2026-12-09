@@ -4,7 +4,7 @@ Date: 2026-12-09. Read-only research. Nothing was compiled or run, and no other 
 
 Sources:
 
-- Offlet repo: `C:\Users\ADMIN\Desktop\nguyenvu\offlet` at `1216767`.
+- Offlet repo: the repo at `1216767`.
 - Crates: `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. This document abbreviates them as follows.
   - `DE` = `betteroffice-docx-edit-0.6.0/src`
   - `DL` = `betteroffice-docx-layout-0.6.0/src`
@@ -1022,7 +1022,7 @@ DE/undo.rs: `UndoSession` (`new`, `with_clock`, `track(&EditingDoc)`, `undo()`, 
 
 Scope: can a canvas-drawn word processor page view in offlet (zgx 0.2.1, zgx-desktop 0.2.1, zgx-gpu 0.2.1, zgx-text 0.2.1) take text input, IME, clipboard, caret blink, keys, pointer, scroll/zoom, and draw vector content? This was read from source only. Nothing was compiled or run.
 
-Paths below are relative to `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. App paths are relative to `C:\Users\ADMIN\Desktop\nguyenvu\offlet\src`.
+Paths below are relative to `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. App paths are relative to `src`.
 
 ## Verdict table
 

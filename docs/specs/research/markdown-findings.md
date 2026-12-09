@@ -1,6 +1,6 @@
 # Offlet Markdown: findings for the spec
 
-Research date: 2026-12-09. Sources: Offlet at `C:\Users\ADMIN\Desktop\nguyenvu\offlet` (HEAD `1216767`), zgx 0.2.1 / zgx-desktop 0.2.1 / zgx-gpu 0.2.1 sources in `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`, and primary web sources (cited inline with URLs). Nothing was compiled or run. Every zgx claim below is from reading source and tests, so "works" means "the source and its tests say so". Where I could not verify something from source or a primary document, it is marked **unverified**.
+Research date: 2026-12-09. Sources: Offlet at the repo (HEAD `1216767`), zgx 0.2.1 / zgx-desktop 0.2.1 / zgx-gpu 0.2.1 sources in `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`, and primary web sources (cited inline with URLs). Nothing was compiled or run. Every zgx claim below is from reading source and tests, so "works" means "the source and its tests say so". Where I could not verify something from source or a primary document, it is marked **unverified**.
 
 Path shorthand: `zgx/` = `zgx-0.2.1/`, `zgxd/` = `zgx-desktop-0.2.1/`, `zgpu/` = `zgx-gpu-0.2.1/`.
 
