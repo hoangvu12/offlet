@@ -40,7 +40,7 @@ pub fn clipboard_html() -> Option<String> {
     Some(text[start..].trim_end_matches('\0').to_string())
 }
 
-fn decode(text: &str) -> String {
+pub fn decode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
@@ -103,7 +103,7 @@ fn css_unescape(value: &str) -> String {
     out
 }
 
-fn declarations(css: &str) -> Vec<(String, String)> {
+pub fn declarations(css: &str) -> Vec<(String, String)> {
     let mut parts = Vec::new();
     let mut quote = None;
     let mut start = 0;
@@ -158,7 +158,7 @@ fn style_rules(html: &str) -> HashMap<String, Vec<(String, String)>> {
     rules
 }
 
-fn attr(attrs: &str, wanted: &str) -> Option<String> {
+pub fn attr(attrs: &str, wanted: &str) -> Option<String> {
     let bytes = attrs.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -204,13 +204,13 @@ fn attr(attrs: &str, wanted: &str) -> Option<String> {
     None
 }
 
-struct Tag<'a> {
-    name: String,
-    closing: bool,
-    attrs: &'a str,
+pub struct Tag<'a> {
+    pub name: String,
+    pub closing: bool,
+    pub attrs: &'a str,
 }
 
-fn tags(html: &str) -> impl Iterator<Item = (usize, Tag<'_>, usize)> {
+pub fn tags(html: &str) -> impl Iterator<Item = (usize, Tag<'_>, usize)> {
     let mut at = 0;
     std::iter::from_fn(move || {
         loop {

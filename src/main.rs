@@ -3,6 +3,7 @@
 mod app;
 mod controls;
 mod docx {
+    pub mod clipboard;
     pub mod engine;
     pub mod host;
     pub mod pages;
