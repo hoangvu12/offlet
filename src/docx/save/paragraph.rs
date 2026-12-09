@@ -725,7 +725,34 @@ pub fn rebuild(
         });
     }
 
-    let content = group(&entries, units, ids);
+    let mut content = group(&entries, units, ids);
+    let breaks_before = |paragraph: &StoryParagraph| -> Vec<String> {
+        paragraph
+            .leading
+            .iter()
+            .filter(|(kind, _)| kind == "pageBreak" || kind == "columnBreak")
+            .map(|(kind, _)| kind.trim_end_matches("Break").to_owned())
+            .collect()
+    };
+    let breaks = breaks_before(edited);
+    if baseline.is_none_or(|baseline| breaks_before(baseline) != breaks) {
+        let runs: Vec<ParagraphContent> = breaks
+            .into_iter()
+            .map(|kind| {
+                Ok(ParagraphContent::Inline(InlineNode::Run(Run {
+                    node_type: RunType::Run,
+                    formatting: formatting::text_formatting(Map::new())?,
+                    property_changes: None,
+                    content: vec![RunContent::Break {
+                        break_type: Some(kind),
+                        clear: None,
+                    }],
+                    direction_scopes: Vec::new(),
+                })))
+            })
+            .collect::<Result<_, String>>()?;
+        content.splice(0..0, runs);
+    }
     let base = template.or(source.as_ref().map(|(paragraph, _, _)| *paragraph));
     let was = baseline.map(|baseline| &baseline.mark);
     let formatting = match (base, was) {

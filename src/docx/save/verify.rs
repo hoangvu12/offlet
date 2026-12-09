@@ -90,6 +90,7 @@ fn stale_after_edit(key: &str, want: &Attrs, was: Option<&Attrs>) -> bool {
 }
 
 const DERIVED_KEYS: [&str; 2] = ["spacingExplicit", "numPrFromStyle"];
+const PAGE_BREAK_BEFORE_RUN: &str = "pageBreakBeforeRun";
 
 /// Word needs a reference mark for every comment, which the editor does not
 /// hold for the comments it adds and keeps for the ones it removes.
@@ -122,10 +123,13 @@ fn paragraph_difference(
     was: Option<&Attrs>,
 ) -> Option<String> {
     let leading = |paragraph: &StoryParagraph| -> Vec<String> {
+        let opens_on_page_break =
+            paragraph.mark.get(PAGE_BREAK_BEFORE_RUN) == Some(&Value::Bool(true));
         paragraph
             .leading
             .iter()
             .map(|(kind, _)| kind.clone())
+            .chain(opens_on_page_break.then(|| "pageBreak".to_owned()))
             .collect()
     };
     if leading(want) != leading(got) {
@@ -188,6 +192,7 @@ fn paragraph_difference(
             a.get(*key) != b.get(*key)
                 && (!key.starts_with("list") || *key == docx_edit::LIST_DEF)
                 && !DERIVED_KEYS.contains(&key.as_str())
+                && *key != PAGE_BREAK_BEFORE_RUN
                 && !stale_after_edit(key, &want.mark, was)
         })
         .map(|key| format!("{key}: {:?} became {:?}", a.get(key), b.get(key)))
