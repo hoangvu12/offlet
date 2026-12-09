@@ -134,16 +134,26 @@ fn paragraph_difference(
     {
         if let (Item::Embed { kind, payload: a }, Item::Embed { payload: b, .. }) =
             (want_item, got_item)
-            && normal_attrs(a) != normal_attrs(b)
         {
-            return Some(format!(
-                "its {kind} at {index} became {}",
-                Value::Object(normal_attrs(b))
-            ));
+            let (a, b) = (normal_attrs(a), normal_attrs(b));
+            if a.iter().any(|(key, value)| b.get(key) != Some(value)) {
+                return Some(format!(
+                    "its {kind} at {index} {} became {}",
+                    Value::Object(a),
+                    Value::Object(b)
+                ));
+            }
         }
         let (a, b) = (normal_attrs(want_attrs), normal_attrs(got_attrs));
-        let unformatted = a.is_empty();
-        if a != b && !unformatted {
+        let unformatted = a.keys().all(|key| REVISION_KEYS.contains(&key.as_str()));
+        let revisions =
+            |attrs: &Map<String, Value>| REVISION_KEYS.map(|key| attrs.get(key).cloned());
+        let differs = if unformatted {
+            revisions(&a) != revisions(&b)
+        } else {
+            a != b
+        };
+        if differs {
             return Some(format!(
                 "character {index} formatting {} became {}",
                 Value::Object(a),
@@ -157,7 +167,7 @@ fn paragraph_difference(
         .into_iter()
         .filter(|key| {
             a.get(*key) != b.get(*key)
-                && !key.starts_with("list")
+                && (!key.starts_with("list") || *key == docx_edit::LIST_DEF)
                 && !DERIVED_KEYS.contains(&key.as_str())
                 && !stale_after_edit(key, &want.mark, was)
         })
@@ -165,6 +175,8 @@ fn paragraph_difference(
         .collect();
     (!changed.is_empty()).then(|| format!("its paragraph properties {}", changed.join("; ")))
 }
+
+const REVISION_KEYS: [&str; 2] = ["ins", "del"];
 
 const IDENTITY_KEYS: [&str; 6] = ["id", "rId", "paraId", "docPr", "commentId", "src"];
 
