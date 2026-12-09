@@ -219,6 +219,12 @@ impl Engine {
         Ok(true)
     }
 
+    pub fn prepare(&mut self) {
+        if self.mirror.is_none() && !self.has_pending() {
+            self.mirror = mirror(&self.engine).ok();
+        }
+    }
+
     pub fn insert(&mut self, at: &Loc, text: &str) -> Result<(), String> {
         self.change = Some(Change::Edited);
         let fast = in_body(&at.story)

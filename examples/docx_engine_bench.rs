@@ -94,6 +94,12 @@ fn type_at(engine: &mut Engine, at: &Loc, count: u32) -> Vec<f64> {
         .collect()
 }
 
+fn idle(engine: &mut Engine) -> f64 {
+    let started = Instant::now();
+    engine.prepare();
+    ms(started)
+}
+
 fn glyph_runs(page: &DisplayPage) -> impl Iterator<Item = &GlyphRunPrimitive> {
     page.primitives
         .iter()
@@ -215,6 +221,7 @@ fn main() {
         caret.y
     );
 
+    idle(&mut engine);
     let mut flushes = Vec::new();
     for _ in 0..5 {
         let at = target(&engine);
@@ -222,6 +229,7 @@ fn main() {
         let started = Instant::now();
         engine.flush().unwrap();
         flushes.push(ms(started));
+        idle(&mut engine);
     }
     println!(
         "full relayout on pause after 20 more keystrokes, 5 times: p50 {:.0} ms, max {:.0} ms",
@@ -231,6 +239,7 @@ fn main() {
 
     let mut engine = Engine::open(&bytes).unwrap();
     engine.build_rest().unwrap();
+    idle(&mut engine);
     let cell = cell_target(&engine);
     let samples = type_at(&mut engine, &cell, 100);
     println!(
@@ -242,11 +251,13 @@ fn main() {
         percentile(&samples, 1.0),
     );
     engine.flush().unwrap();
+    idle(&mut engine);
 
     let mut enters = Vec::new();
     let mut merges = Vec::new();
     let mut typed_after = Vec::new();
     let mut pauses = Vec::new();
+    let mut idles = Vec::new();
     for _ in 0..5 {
         let at = target(&engine);
         engine.select(at.clone(), at);
@@ -258,6 +269,7 @@ fn main() {
         let started = Instant::now();
         engine.flush().unwrap();
         pauses.push(ms(started));
+        idles.push(idle(&mut engine));
         engine.select(head.clone(), head);
         let started = Instant::now();
         engine.backspace(false).unwrap();
@@ -265,6 +277,7 @@ fn main() {
         let started = Instant::now();
         engine.flush().unwrap();
         pauses.push(ms(started));
+        idles.push(idle(&mut engine));
     }
     println!(
         "Enter mid-paragraph on page {}, 5 times: p50 {:.0} ms, max {:.0} ms; 10 keys typed after each: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms",
@@ -284,6 +297,11 @@ fn main() {
         "full relayout on pause after each Enter and Backspace, 10 times: p50 {:.0} ms, max {:.0} ms",
         percentile(&pauses, 0.5),
         percentile(&pauses, 1.0)
+    );
+    println!(
+        "idle work after each of those pauses (the edit mirror), 10 times: p50 {:.0} ms, max {:.0} ms",
+        percentile(&idles, 0.5),
+        percentile(&idles, 1.0)
     );
 
     let mut engine = Engine::open(&bytes).unwrap();

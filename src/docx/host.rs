@@ -69,6 +69,7 @@ impl Host {
                 if rest.is_some_and(|rest| !send(rest)) {
                     return;
                 }
+                engine.prepare();
                 loop {
                     let mut results = match inbox.recv_timeout(PAUSE) {
                         Ok(job) => {
@@ -87,6 +88,7 @@ impl Host {
                     if failed || !send(Ok(update(&mut engine, &mut sent, done))) {
                         return;
                     }
+                    engine.prepare();
                 }
             })
             .map_err(|e| e.to_string())?;
