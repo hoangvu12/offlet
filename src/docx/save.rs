@@ -23,6 +23,7 @@ mod formatting;
 mod lists;
 mod paragraph;
 mod sections;
+mod styles;
 mod tables;
 mod verify;
 
@@ -92,6 +93,7 @@ fn write(
             .ok_or("the document part is not text")?;
         bytes = tables::with_source_around_tables(&bytes, &model.document_path, source, &placed)?;
     }
+    let bytes = styles::with_hyperlink_style(bytes, &model.document_path)?;
     Ok((bytes, report, comments, num_ids))
 }
 

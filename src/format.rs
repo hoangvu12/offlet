@@ -34,7 +34,7 @@ impl Format {
     }
 
     pub fn editable(self) -> bool {
-        matches!(self, Format::Xlsx | Format::Markdown)
+        matches!(self, Format::Xlsx | Format::Docx | Format::Markdown)
     }
 
     pub fn kind(self) -> &'static str {
