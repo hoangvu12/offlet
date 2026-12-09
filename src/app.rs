@@ -19,6 +19,7 @@ use crate::pdf;
 use crate::recent::{self, Recent};
 use crate::update;
 use crate::xlsx::clipboard::Copied;
+use crate::xlsx::entry::{self, Entry};
 use crate::xlsx::find::Find;
 use crate::xlsx::panes::{Views, views};
 
@@ -39,24 +40,29 @@ pub struct Problem {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Selection {
     pub cell: (u32, u32),
+    pub anchor: (u32, u32),
     pub extent: (u32, u32),
 }
 
 impl Selection {
     pub fn at(row: u32, col: u32) -> Self {
-        Self { cell: (row, col), extent: (row, col) }
+        Self::range((row, col), (row, col))
+    }
+
+    pub fn range(anchor: (u32, u32), extent: (u32, u32)) -> Self {
+        Self { cell: anchor, anchor, extent }
     }
 
     pub fn rows(&self) -> (u32, u32) {
-        (self.cell.0.min(self.extent.0), self.cell.0.max(self.extent.0))
+        (self.anchor.0.min(self.extent.0), self.anchor.0.max(self.extent.0))
     }
 
     pub fn cols(&self) -> (u32, u32) {
-        (self.cell.1.min(self.extent.1), self.cell.1.max(self.extent.1))
+        (self.anchor.1.min(self.extent.1), self.anchor.1.max(self.extent.1))
     }
 
     pub fn is_single(&self) -> bool {
-        self.cell == self.extent
+        self.anchor == self.extent
     }
 }
 
@@ -71,6 +77,7 @@ pub struct Doc {
 pub struct Nodes {
     pub grid: Option<NodeHandle>,
     pub editor: Option<NodeHandle>,
+    pub bar: Option<NodeHandle>,
     pub stage: Option<NodeHandle>,
     pub thumbs: Vec<NodeHandle>,
     pub platform: Option<Rc<PlatformService>>,
@@ -95,6 +102,7 @@ pub struct App {
     pub zoom: Signal<f32>,
     pub find: Find,
     pub editing: Signal<bool>,
+    pub entry: Entry,
     pub input: Signal<String>,
     pub viewport: Rc<Cell<(f32, f32)>>,
     pub nodes: Rc<RefCell<Nodes>>,
@@ -166,6 +174,7 @@ impl App {
             zoom: ui.signal(1.),
             find: Find::new(ui),
             editing: ui.signal(false),
+            entry: Entry::new(ui),
             input: ui.signal(String::new()),
             viewport: Rc::new(Cell::new((0., 0.))),
             nodes: Rc::new(RefCell::new(Nodes::default())),
@@ -343,7 +352,7 @@ impl App {
 
     pub fn select_sheet(&self, index: u32) {
         if self.editing.get() {
-            self.commit_edit(None);
+            self.commit_edit();
         }
         self.sheet.set(index);
         self.reset_scroll();
@@ -354,6 +363,7 @@ impl App {
     }
 
     pub fn begin_edit(&self, replace_with: Option<String>) {
+        self.entry.mode.set(if replace_with.is_some() { entry::Mode::Enter } else { entry::Mode::Edit });
         match replace_with {
             Some(text) => {
                 self.input.set(text);
@@ -375,7 +385,7 @@ impl App {
         self.focus_grid();
     }
 
-    pub fn commit_edit(&self, then_move: Option<(i32, i32)>) {
+    pub fn commit_edit(&self) {
         let (row, col) = self.selection.get().cell;
         let text = self.input.get();
         let outcome = self.doc.borrow_mut().as_mut().map(|d| d.wb.edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
@@ -392,11 +402,7 @@ impl App {
             }
             None => {}
         }
-        if let Some((dr, dc)) = then_move {
-            self.move_by(dr, dc, false);
-        } else {
-            self.load_input();
-        }
+        self.load_input();
         self.focus_grid();
     }
 
@@ -405,18 +411,10 @@ impl App {
         selection.extent = (row, col);
         if !extend {
             selection.cell = (row, col);
+            selection.anchor = (row, col);
         }
         self.selection.set(selection);
         self.load_input();
-    }
-
-    pub fn move_by(&self, dr: i32, dc: i32, extend: bool) {
-        let selection = self.selection.get();
-        let (row, col) = if extend { selection.extent } else { selection.cell };
-        let row = (row as i64 + dr as i64).clamp(0, 1_048_575) as u32;
-        let col = (col as i64 + dc as i64).clamp(0, 16_383) as u32;
-        self.select(row, col, extend);
-        self.reveal(row, col);
     }
 
     pub fn reveal(&self, row: u32, col: u32) {
@@ -501,7 +499,7 @@ impl App {
 
     pub fn save(&self) {
         if self.editing.get() {
-            self.commit_edit(None);
+            self.commit_edit();
         }
         let Some(path) = self.doc.borrow().as_ref().map(|d| d.path.clone()) else { return };
         match self.write(&path) {
@@ -517,7 +515,7 @@ impl App {
 
     pub fn save_as(&self) {
         if self.editing.get() {
-            self.commit_edit(None);
+            self.commit_edit();
         }
         let Some(current) = self.doc.borrow().as_ref().map(|d| d.path.clone()) else { return };
         let (app, dialogs) = (self.clone(), self.dialogs.clone());

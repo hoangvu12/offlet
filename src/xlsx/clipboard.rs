@@ -199,7 +199,7 @@ impl App {
             }
         };
         if let Some((rows, cols)) = pasted.filter(|_| s.is_single()) {
-            self.selection.set(Selection { cell: (to.row, to.col), extent: (to.row + rows - 1, to.col + cols - 1) });
+            self.selection.set(Selection::range((to.row, to.col), (to.row + rows - 1, to.col + cols - 1)));
             self.load_input();
         }
     }

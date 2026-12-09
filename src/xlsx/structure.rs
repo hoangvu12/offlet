@@ -28,8 +28,8 @@ impl App {
     fn select_band(&self, axis: Axis, start: u32, count: u32) {
         let last = start + count - 1;
         self.selection.set(match axis {
-            Axis::Rows => Selection { cell: (start, 0), extent: (last.min(LAST_ROW), LAST_COL) },
-            Axis::Cols => Selection { cell: (0, start), extent: (LAST_ROW, last.min(LAST_COL)) },
+            Axis::Rows => Selection::range((start, 0), (last.min(LAST_ROW), LAST_COL)),
+            Axis::Cols => Selection::range((0, start), (LAST_ROW, last.min(LAST_COL))),
         });
         self.load_input();
     }

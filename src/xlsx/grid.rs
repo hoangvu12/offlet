@@ -1,18 +1,20 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use betteroffice_xlsx::{CellRange, CellRef, GridMeta, SheetId, StyleProperty, Workbook};
+use betteroffice_xlsx::{CellRange, CellRef, GridMeta, SheetId, Workbook};
 use zgx::canvas::{CanvasText, FillRule, Path, Stroke, TextAnchor, TextBaseline};
 use zgx::compose::prelude::*;
 use zgx::cursor::Cursor;
 use zgx::reactive::Signal;
-use zgx::input::{EventPhase, InputEvent, Key, PointerButton};
+use zgx::input::{InputEvent, PointerButton};
 use zgx::scene::Rect;
 use zgx::text_layout::{FontFamily, FontStyle};
 use zgx::theme::Themes;
 
 use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, column_name, columns, rows, track_at};
-use super::find::{Mode, find_panel};
+use super::entry::{Field, editor_keys};
+use super::find::find_panel;
+use super::keys::ready_key;
 use super::menus::grid_menu;
 use super::panes::Marks;
 use super::resize::{Edge, edge_at};
@@ -23,7 +25,7 @@ use crate::theme::{self, Palette, color};
 pub const LAST_ROW: u32 = 1_048_575;
 pub const LAST_COL: u32 = 16_383;
 
-fn merge_at(wb: &Workbook, sheet: SheetId, at: CellRef) -> CellRange {
+pub fn merge_at(wb: &Workbook, sheet: SheetId, at: CellRef) -> CellRange {
     let alone = CellRange::new(at, at);
     wb.merged_ranges(sheet, alone).ok().and_then(|m| m.into_iter().next()).unwrap_or(alone)
 }
@@ -124,9 +126,7 @@ fn pick(app: &App, row: Option<u32>, col: Option<u32>, extend: bool) {
         (None, Some(c)) => {
             app.select(0, c, extend);
             app.selection.mutate(|s| {
-                if !extend {
-                    s.cell = (0, c);
-                }
+                s.anchor.0 = 0;
                 s.extent = (LAST_ROW, c);
                 true
             });
@@ -134,15 +134,13 @@ fn pick(app: &App, row: Option<u32>, col: Option<u32>, extend: bool) {
         (Some(r), None) => {
             app.select(r, 0, extend);
             app.selection.mutate(|s| {
-                if !extend {
-                    s.cell = (r, 0);
-                }
+                s.anchor.1 = 0;
                 s.extent = (r, LAST_COL);
                 true
             });
         }
         (None, None) => {
-            app.selection.set(Selection { cell: (0, 0), extent: (LAST_ROW, LAST_COL) });
+            app.selection.set(Selection::range((0, 0), (LAST_ROW, LAST_COL)));
         }
     }
 }
@@ -242,7 +240,7 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
         move |at: &zgx::compose::ContextMenuEvent| {
             let Some((row, col)) = hit(at.x, at.y) else { return Vec::new() };
             if app.editing.get() {
-                app.commit_edit(None);
+                app.commit_edit();
             }
             if !selected(app.selection.get(), row, col) {
                 pick(&app, row, col, false);
@@ -256,7 +254,7 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
         move |e: &mut zgx::input::EventContext| match e.event.clone() {
             InputEvent::PointerDown { x, y, button: PointerButton::Primary } if let Some(found) = edge(x, y) => {
                 if app.editing.get() {
-                    app.commit_edit(None);
+                    app.commit_edit();
                 }
                 e.prevent_default();
                 if e.click_count() == 2 {
@@ -291,7 +289,7 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
             InputEvent::PointerDown { x, y, button: PointerButton::Primary } => {
                 let Some((row, col)) = hit(x, y) else { return };
                 if app.editing.get() {
-                    app.commit_edit(None);
+                    app.commit_edit();
                 }
                 pick(&app, row, col, e.pointer_modifiers().shift);
                 if row.is_some() && col.is_some() && e.click_count() == 2 {
@@ -307,7 +305,7 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
                 if let Some((Some(r), Some(c))) = hit(x, y) {
                     let s = app.selection.get();
                     if s.extent != (r, c) {
-                        app.selection.set(Selection { cell: s.cell, extent: (r, c) });
+                        app.selection.set(Selection { extent: (r, c), ..s });
                     }
                 }
             }
@@ -326,49 +324,7 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
                 }
             }
             InputEvent::KeyDown { key, modifiers, .. } => {
-                let shift = modifiers.shift;
-                let page = (app.viewport.get().1 / (20. * app.zoom.get())).max(1.) as i32;
-                let handled = match key {
-                    Key::ArrowUp => { app.move_by(-1, 0, shift); true }
-                    Key::ArrowDown => { app.move_by(1, 0, shift); true }
-                    Key::ArrowLeft => { app.move_by(0, -1, shift); true }
-                    Key::ArrowRight => { app.move_by(0, 1, shift); true }
-                    Key::PageUp if !modifiers.control => { app.move_by(-page, 0, shift); true }
-                    Key::PageDown if !modifiers.control => { app.move_by(page, 0, shift); true }
-                    Key::Tab => { app.move_by(0, if shift { -1 } else { 1 }, false); true }
-                    Key::Enter => { app.move_by(if shift { -1 } else { 1 }, 0, false); true }
-                    Key::Home => {
-                        let s = app.selection.get();
-                        let (row, _) = if shift { s.extent } else { s.cell };
-                        let row = if modifiers.control { 0 } else { row };
-                        app.select(row, 0, shift);
-                        app.reveal(row, 0);
-                        true
-                    }
-                    Key::Character(ref c) if modifiers.control => match c.to_lowercase().as_str() {
-                        "b" => { app.toggle(StyleProperty::Bold); true }
-                        "i" => { app.toggle(StyleProperty::Italic); true }
-                        "u" => { app.toggle_underline(); true }
-                        "5" => { app.toggle(StyleProperty::Strikethrough); true }
-                        "f" => { app.open_find(Mode::Find); true }
-                        "h" => { app.open_find(Mode::Replace); true }
-                        "+" => { app.insert(app.whole_axis().unwrap_or(Axis::Rows), false); true }
-                        "=" if shift => { app.insert(app.whole_axis().unwrap_or(Axis::Rows), false); true }
-                        "-" => { app.delete(app.whole_axis().unwrap_or(Axis::Rows)); true }
-                        _ => false,
-                    },
-                    Key::Function(2) => { app.begin_edit(None); true }
-                    Key::Delete | Key::Backspace => {
-                        if key == Key::Backspace && app.selection.get().is_single() {
-                            app.begin_edit(Some(String::new()));
-                        } else {
-                            app.clear_selection();
-                        }
-                        true
-                    }
-                    _ => false,
-                };
-                if handled {
+                if ready_key(&app, &key, modifiers) {
                     e.prevent_default();
                     e.stop_propagation();
                 }
@@ -392,7 +348,10 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
         })
         .on_mount({
             let app = app.clone();
-            move |handle| app.nodes.borrow_mut().grid = Some(handle)
+            move |handle| {
+                handle.focus();
+                app.nodes.borrow_mut().grid = Some(handle)
+            }
         })
         .on_event({
             let app = app.clone();
@@ -405,36 +364,6 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
         });
 
     div().relative().w_full().h_full().overflow_hidden().child(canvas_view).child(editor(app)).child(find_panel(app))
-}
-
-pub fn editor_keys(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
-    let app = app.clone();
-    move |e| {
-        if let InputEvent::Focus = e.event {
-            if !app.editing.get() {
-                app.editing.set(true);
-            }
-            return;
-        }
-        if e.phase == EventPhase::Bubble {
-            return;
-        }
-        let InputEvent::KeyDown { key, modifiers, .. } = &e.event else { return };
-        let action = match key {
-            Key::Enter => Some(Some((if modifiers.shift { -1 } else { 1 }, 0))),
-            Key::Tab => Some(Some((0, if modifiers.shift { -1 } else { 1 }))),
-            Key::Escape => Some(None),
-            _ => None,
-        };
-        if let Some(step) = action {
-            e.prevent_default();
-            e.stop_propagation();
-            match step {
-                Some(step) => app.commit_edit(Some(step)),
-                None => app.cancel_edit(),
-            }
-        }
-    }
 }
 
 fn editor(app: &App) -> View {
@@ -456,7 +385,7 @@ fn editor(app: &App) -> View {
         let app = app.clone();
         move || Styles::new().text_size(14.67 * app.zoom.get())
     };
-    text_input("Cell editor", app.input.clone())
+    text_area("Cell editor", app.input.clone())
         .absolute()
         .px(3.)
         .bg(rgb(0xFFFFFF))
@@ -474,5 +403,5 @@ fn editor(app: &App) -> View {
             let app = app.clone();
             move |handle| app.nodes.borrow_mut().editor = Some(handle)
         })
-        .on_event(editor_keys(app))
+        .on_event(editor_keys(app, Field::Cell))
 }

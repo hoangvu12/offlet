@@ -21,12 +21,14 @@ mod ui;
 mod update;
 mod xlsx {
     pub mod clipboard;
+    pub mod entry;
     pub mod find;
     pub mod format;
     pub mod freeze;
     pub mod geometry;
     pub mod grid;
     pub mod html;
+    pub mod keys;
     pub mod menus;
     pub mod merge;
     pub mod paint;
