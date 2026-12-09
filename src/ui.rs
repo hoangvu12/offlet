@@ -323,7 +323,7 @@ fn start(app: &App) -> View {
                 .items_center()
                 .gap(4.)
                 .child(text("Drop a file here").text_size(15.).text_color(theme::ink()))
-                .child(text("Excel, Word, PowerPoint or PDF").text_size(13.).text_color(theme::muted())),
+                .child(text("Excel, Word, PowerPoint, PDF or Markdown").text_size(13.).text_color(theme::muted())),
         )
         .child(
             button()
@@ -607,5 +607,6 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
             Page::Viewer(Format::Pptx) => crate::pptx::view::viewer(&body_app, themes.clone()),
             Page::Viewer(Format::Pdf) => pdf::view::viewer(&body_app.pdf, themes.clone()),
             Page::Viewer(Format::Docx) => docx::view::viewer(&body_app, themes.clone()),
+            Page::Viewer(Format::Markdown) => crate::markdown::view::viewer(&body_app),
         })))
 }

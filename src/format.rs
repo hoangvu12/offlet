@@ -8,10 +8,11 @@ pub enum Format {
     Docx,
     Pptx,
     Pdf,
+    Markdown,
 }
 
 impl Format {
-    pub const ALL: [Format; 4] = [Format::Xlsx, Format::Docx, Format::Pptx, Format::Pdf];
+    pub const ALL: [Format; 5] = [Format::Xlsx, Format::Docx, Format::Pptx, Format::Pdf, Format::Markdown];
 
     pub fn of(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -24,6 +25,7 @@ impl Format {
             Format::Docx => &["docx"],
             Format::Pptx => &["pptx"],
             Format::Pdf => &["pdf"],
+            Format::Markdown => &["md", "markdown", "mdown", "mkd"],
         }
     }
 
@@ -41,13 +43,14 @@ impl Format {
             Format::Docx => "Word document",
             Format::Pptx => "PowerPoint presentation",
             Format::Pdf => "PDF document",
+            Format::Markdown => "Markdown document",
         }
     }
 
     pub fn icon(self) -> Icon {
         match self {
             Format::Xlsx => Icon::FileSpreadsheet,
-            Format::Docx => Icon::FileText,
+            Format::Docx | Format::Markdown => Icon::FileText,
             Format::Pptx => Icon::FileChartPie,
             Format::Pdf => Icon::File,
         }
