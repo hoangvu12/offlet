@@ -210,7 +210,7 @@ fn text_typed_through_the_engine_is_saved_without_a_flush() {
         let at = Loc {
             story: "body".to_owned(),
             para: PLAIN.to_owned(),
-            offset: TABLE_BEFORE_PLAIN + index as u32,
+            offset: index as u32,
         };
         engine.insert(&at, &ch.to_string()).unwrap();
     }

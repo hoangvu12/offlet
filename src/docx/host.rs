@@ -6,6 +6,7 @@ use std::time::Duration;
 use docx_layout::display_list::{DisplayPage, Primitive};
 use ooxml_text::{FontId, GlyphOutline};
 
+use super::engine::formatting::{Marks, StyleList};
 use super::engine::{Change, Engine, Layout, Selection};
 use super::paint::GlyphKey;
 
@@ -17,6 +18,8 @@ pub struct Update {
     pub depth: usize,
     pub change: Option<Change>,
     pub selection: Option<Selection>,
+    pub pending: Option<Marks>,
+    pub styles: StyleList,
     pub done: u64,
 }
 
@@ -115,7 +118,16 @@ fn update(engine: &mut Engine, sent: &mut HashSet<GlyphKey>, done: u64) -> Updat
             .filter_map(|key @ (font, glyph)| Some((key, store.outline_glyph(FontId::from_u32(font), u16::try_from(glyph).ok()?).ok()?)))
             .collect()
     });
-    Update { layout, outlines, depth: engine.depth(), change: engine.take_change(), selection: engine.selection().cloned(), done }
+    Update {
+        layout,
+        outlines,
+        depth: engine.depth(),
+        change: engine.take_change(),
+        selection: engine.selection().cloned(),
+        pending: engine.pending().cloned(),
+        styles: engine.styles(),
+        done,
+    }
 }
 
 fn glyph_keys(page: &DisplayPage) -> impl Iterator<Item = GlyphKey> + '_ {

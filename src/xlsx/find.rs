@@ -13,8 +13,8 @@ use zgx::widgets::Ui;
 
 use super::geometry::COLUMN_HEADER_HEIGHT;
 use crate::app::App;
-use crate::controls::button;
-use crate::icons::{Icon, icon};
+use crate::controls::{field, step_button, text_button};
+use crate::icons::Icon;
 use crate::theme;
 
 const LIMIT: u32 = 10_000;
@@ -253,50 +253,6 @@ fn find_keys(app: &App, field: Option<Mode>) -> impl FnMut(&mut zgx::input::Even
             e.stop_propagation();
         }
     }
-}
-
-fn field(label: &str, value: Signal<String>) -> View {
-    text_input(label, value)
-        .placeholder(label)
-        .grow()
-        .min_w(0.)
-        .h(28.)
-        .px(8.)
-        .rounded(4.)
-        .bg(theme::paper())
-        .text_size(13.)
-        .text_color(theme::ink())
-        .border(1.)
-        .border_color(theme::hairline())
-}
-
-fn step_button(label: &str, glyph: Icon, act: impl Fn() + 'static) -> View {
-    button()
-        .child(row().items_center().justify_center().w_full().h_full().text_color(theme::ink()).child(icon(glyph, 16.)))
-        .w(28.)
-        .h(28.)
-        .p(0.)
-        .rounded(4.)
-        .bg(rgba(0))
-        .border(0.)
-        .hover(|s| s.bg(theme::hover()))
-        .active(|s| s.bg(theme::press()))
-        .on_click(act)
-        .tooltip(label)
-}
-
-fn text_button(label: &str, act: impl Fn() + 'static) -> View {
-    button()
-        .child(text(label).text_size(13.).text_color(theme::ink()))
-        .h(28.)
-        .px(10.)
-        .rounded(4.)
-        .bg(theme::paper())
-        .border(1.)
-        .border_color(theme::hairline())
-        .hover(|s| s.bg(theme::hover()))
-        .active(|s| s.bg(theme::press()))
-        .on_click(act)
 }
 
 fn count_label(app: &App) -> View {

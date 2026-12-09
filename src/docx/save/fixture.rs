@@ -196,7 +196,7 @@ fn styles() -> String {
         &[
             r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>"#.to_owned(),
             r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#.to_owned(),
-            style("paragraph", "Heading1", r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr>"#),
+            style("paragraph", "Heading1", r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="32"/></w:rPr>"#),
             style("paragraph", "Heading2", r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="28"/></w:rPr>"#),
             style("paragraph", "ListParagraph", r#"<w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720"/></w:pPr>"#),
             style("paragraph", "CommentText", r#"<w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="20"/></w:rPr>"#),
