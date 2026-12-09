@@ -376,7 +376,8 @@ fn rich(app: &App, md: &Rc<RefCell<Markdown>>, themes: &Rc<Themes>) -> View {
             });
         let solids = {
             let (ed, solids) = (ed.clone(), ed.solids.clone());
-            div().absolute().left(0.).top(0.).w(0.).h(0.).child(keyed(move || solids.get(), move |solid, _| ed.solid(solid)))
+            let wheeled = ed.clone();
+            div().absolute().left(0.).top(0.).w(0.).h(0.).on_event(move |e| wheeled.wheel(e)).child(keyed(move || solids.get(), move |solid, _| ed.solid(solid)))
         };
         div()
             .w_full()
@@ -753,6 +754,15 @@ impl Ed {
         }
         self.load_images();
         self.refresh_menu();
+    }
+
+    fn wheel(&self, e: &mut EventContext) {
+        let InputEvent::Scroll { delta_y, .. } = e.event else { return };
+        if let Some(editor) = self.editor() {
+            editor.set_scroll_offset(editor.scroll_offset().1 + delta_y);
+        }
+        e.prevent_default();
+        e.stop_propagation();
     }
 
     fn event(&self, e: &mut EventContext, read_only: bool) {
