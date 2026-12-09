@@ -3133,6 +3133,10 @@ name = "offlet"
 version = "0.2.2"
 dependencies = [
  "betteroffice-docx",
+ "betteroffice-docx-edit",
+ "betteroffice-docx-layout",
+ "betteroffice-docx-parse",
+ "betteroffice-ooxml-text",
  "betteroffice-pptx",
  "betteroffice-xlsx",
  "betteroffice-xlsx-calc",
@@ -3146,8 +3150,10 @@ dependencies = [
  "quick-xml",
  "resvg 0.46.0",
  "self-replace",
+ "serde",
  "serde_json",
  "sha2",
+ "tiny-skia 0.12.0",
  "ureq",
  "windows-sys 0.61.2",
  "winreg",
