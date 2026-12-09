@@ -1,0 +1,748 @@
+use std::collections::BTreeMap;
+use std::io::Read;
+
+use docx_edit::{
+    ColorPatch, EditCtx, EditingDoc, FontFamilyPatch, FormatPolicy, InlineFormatDelta, ListKind,
+    Loc, ParaAttrDelta, ParaSelector, Patch, Position, RawOp, SimpleFormat, StoryRange,
+    StyleResolver, UnderlinePatch,
+};
+use serde_json::{Value, json};
+use yrs::Any;
+
+use super::fixture::{
+    self, Body, CELL, COMMENTED, HEADING, INLINE, LAST, LIST_ONE, LIST_TWO, PLAIN, RUNS, SPACED,
+};
+
+const TABLE_BEFORE_PLAIN: u32 = 1;
+
+fn ctx() -> EditCtx {
+    EditCtx::local("Offlet", "2026-12-10T00:00:00Z")
+}
+
+fn opened(body: Body) -> (Vec<u8>, EditingDoc) {
+    let bytes = fixture::docx(body);
+    let doc = EditingDoc::new(1);
+    docx_edit::seed_from_docx(&doc, &bytes).unwrap();
+    (bytes, doc)
+}
+
+fn at(doc: &EditingDoc, story: &str, para: &str, offset: u32) -> Position {
+    doc.locate(&Loc {
+        story: story.into(),
+        para: para.into(),
+        offset,
+    })
+    .unwrap()
+}
+
+fn entries(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..archive.len())
+        .map(|index| {
+            let mut file = archive.by_index(index).unwrap();
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).unwrap();
+            (file.name().unwrap().into_owned(), data)
+        })
+        .collect()
+}
+
+fn paragraph_spans(xml: &str) -> Vec<&str> {
+    let mut spans = Vec::new();
+    let mut open = Vec::new();
+    let mut index = 0;
+    while let Some(found) = xml[index..].find('<') {
+        let start = index + found;
+        let end = start + xml[start..].find('>').unwrap() + 1;
+        let tag = &xml[start..end];
+        if tag.starts_with("<w:p>") || tag.starts_with("<w:p ") {
+            if tag.ends_with("/>") {
+                spans.push(tag);
+            } else {
+                open.push(start);
+            }
+        } else if tag == "</w:p>" {
+            spans.push(&xml[open.pop().unwrap()..end]);
+        }
+        index = end;
+    }
+    spans
+}
+
+fn para_id(span: &str) -> Option<&str> {
+    let at = span.find("w14:paraId=\"")? + 12;
+    Some(&span[at..at + 8])
+}
+
+fn save_keeping_rest(original: &[u8], doc: &EditingDoc, touched: &[&str]) -> Vec<u8> {
+    let saved = super::save(doc, original).unwrap();
+    assert!(
+        saved.dropped.is_empty(),
+        "the save dropped {:?}",
+        saved.dropped
+    );
+    let (before, after) = (entries(original), entries(&saved.bytes));
+    for (name, data) in &before {
+        let Some(now) = after.get(name) else {
+            panic!("the save lost {name}");
+        };
+        if now == data || !name.ends_with(".xml") {
+            assert!(
+                now == data,
+                "{name} changed:\n{}\nbecame\n{}",
+                String::from_utf8_lossy(data),
+                String::from_utf8_lossy(now)
+            );
+            continue;
+        }
+        if !docx_parse::xml::reads_as_written(data) {
+            continue;
+        }
+        let saved_spans: Vec<&str> = paragraph_spans(std::str::from_utf8(now).unwrap());
+        for span in paragraph_spans(std::str::from_utf8(data).unwrap()) {
+            let id = para_id(span);
+            if id.is_some_and(|id| touched.contains(&id)) {
+                continue;
+            }
+            assert!(
+                saved_spans.contains(&span),
+                "{name}: paragraph {id:?} changed though no edit touched it:\n{span}\nbecame\n{:?}",
+                saved_spans.iter().find(|saved| para_id(saved) == id)
+            );
+        }
+    }
+    saved.bytes
+}
+
+fn reopened(bytes: &[u8]) -> betteroffice_docx::Document {
+    betteroffice_docx::Document::open(bytes).unwrap()
+}
+
+fn paragraph(document: &betteroffice_docx::Document, id: &str) -> Value {
+    document
+        .paragraphs()
+        .into_iter()
+        .find(|paragraph| paragraph.para_id.as_deref() == Some(id))
+        .map(|paragraph| serde_json::to_value(paragraph).unwrap())
+        .unwrap_or_else(|| panic!("no paragraph {id}"))
+}
+
+fn text(document: &betteroffice_docx::Document, id: &str) -> String {
+    document
+        .paragraphs()
+        .into_iter()
+        .find(|paragraph| paragraph.para_id.as_deref() == Some(id))
+        .map(betteroffice_docx::get_paragraph_text)
+        .unwrap_or_else(|| panic!("no paragraph {id}"))
+}
+
+fn runs(paragraph: &Value) -> Vec<(String, Value)> {
+    paragraph["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node["type"] == "run")
+        .map(|run| {
+            let text: String = run["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|content| content["text"].as_str())
+                .collect();
+            (text, run["formatting"].clone())
+        })
+        .collect()
+}
+
+#[test]
+fn the_read_back_check_rejects_a_file_missing_an_edit() {
+    let (original, doc) = opened(Body::Spliced);
+    let baseline = EditingDoc::new(2);
+    docx_edit::seed_from_docx(&baseline, &original).unwrap();
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body", RUNS, 6),
+        "very ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let error =
+        super::verify::same_content(&doc, &super::Stories::read(&baseline).unwrap(), &original)
+            .expect_err("the unedited file is rejected");
+    assert!(error.contains("Alpha very bold"), "{error}");
+}
+
+#[test]
+fn text_typed_through_the_engine_is_saved_without_a_flush() {
+    let original = fixture::docx(Body::Spliced);
+    let mut engine = crate::docx::engine::Engine::open(&original).unwrap();
+    for (index, ch) in "Edited ".chars().enumerate() {
+        let at = Loc {
+            story: "body".to_owned(),
+            para: PLAIN.to_owned(),
+            offset: TABLE_BEFORE_PLAIN + index as u32,
+        };
+        engine.insert(&at, &ch.to_string()).unwrap();
+    }
+    let saved = super::save(engine.document().unwrap(), &original).unwrap();
+    assert_eq!(
+        text(&reopened(&saved.bytes), PLAIN),
+        format!("Edited {}", fixture::PLAIN_TEXT)
+    );
+}
+
+fn a_save_without_edits_is_the_source_package(body: Body) {
+    let (original, doc) = opened(body);
+    let saved = super::save(&doc, &original).unwrap();
+    assert_eq!(entries(&saved.bytes), entries(&original));
+}
+
+fn an_edit_the_save_cannot_write_is_refused(body: Body) {
+    let (original, doc) = opened(body);
+    doc.insert_embed(
+        &ctx(),
+        at(&doc, "body", RUNS, 2),
+        "horizontalRule",
+        Vec::new(),
+    )
+    .unwrap();
+    let error = super::save(&doc, &original)
+        .err()
+        .expect("the save is refused");
+    assert!(error.contains("horizontalRule"), "{error}");
+}
+
+fn typed_text_lands_in_the_run_it_was_typed_into(body: Body) {
+    let (original, doc) = opened(body);
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body", RUNS, 6),
+        "very ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let document = reopened(&saved);
+    assert_eq!(text(&document, RUNS), "Alpha very bold and italic end.");
+    let runs = runs(&paragraph(&document, RUNS));
+    assert_eq!(
+        runs.iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["Al", "pha very ", "bold", " and ", "italic", " end."]
+    );
+    assert_eq!(runs[2].1["bold"], json!(true));
+}
+
+fn bold_applied_to_a_range_splits_only_the_runs_it_covers(body: Body) {
+    let (original, doc) = opened(body);
+    let start = at(&doc, "body", RUNS, 2);
+    doc.toggle_format(
+        &ctx(),
+        StoryRange::new("body", start.index, start.index + 3),
+        SimpleFormat::Bold,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let runs = runs(&paragraph(&reopened(&saved), RUNS));
+    let bold: Vec<&str> = runs
+        .iter()
+        .filter(|(_, formatting)| formatting["bold"] == json!(true))
+        .map(|(text, _)| text.as_str())
+        .collect();
+    assert_eq!(bold, ["pha", "bold"]);
+    assert_eq!(runs[0].0, "Al");
+}
+
+fn select(id: &str) -> ParaSelector {
+    ParaSelector::One(id.to_owned())
+}
+
+fn word_range(doc: &EditingDoc, para: &str, from: u32, to: u32) -> StoryRange {
+    let start = at(doc, "body", para, from);
+    StoryRange::new("body", start.index, start.index + (to - from))
+}
+
+fn character_formatting_set_on_a_range_reaches_its_runs(body: Body) {
+    let (original, doc) = opened(body);
+    let delta = InlineFormatDelta {
+        italic: Patch::Set(true),
+        underline: Patch::Set(UnderlinePatch {
+            style: Some("double".to_owned()),
+            color: None,
+        }),
+        color: Patch::Set(ColorPatch::Rgb("0000FF".to_owned())),
+        highlight: Patch::Set("green".to_owned()),
+        font_size: Patch::Set(16.0),
+        font_family: Patch::Set(FontFamilyPatch {
+            ascii: "Courier New".to_owned(),
+            h_ansi: None,
+        }),
+        ..Default::default()
+    };
+    doc.format_range(&ctx(), word_range(&doc, RUNS, 11, 14), &delta)
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let runs = runs(&paragraph(&reopened(&saved), RUNS));
+    let (_, formatting) = runs
+        .iter()
+        .find(|(text, _)| text == "and")
+        .unwrap_or_else(|| panic!("no run holds just \"and\": {runs:?}"));
+    assert_eq!(formatting["italic"], json!(true));
+    assert_eq!(formatting["underline"]["style"], json!("double"));
+    assert_eq!(formatting["color"]["rgb"], json!("0000FF"));
+    assert_eq!(formatting["highlight"], json!("green"));
+    assert_eq!(formatting["fontSize"], json!(32.0));
+    assert_eq!(formatting["fontFamily"]["ascii"], json!("Courier New"));
+    let plain: Vec<&String> = runs
+        .iter()
+        .filter(|(_, formatting)| formatting.is_null())
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(plain, ["Al", "pha ", " ", " ", " end."]);
+}
+
+fn formatting_removed_from_a_source_run_is_turned_off(body: Body) {
+    let (original, doc) = opened(body);
+    doc.toggle_format(&ctx(), word_range(&doc, RUNS, 6, 10), SimpleFormat::Bold)
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let runs = runs(&paragraph(&reopened(&saved), RUNS));
+    assert!(
+        runs.iter()
+            .all(|(_, formatting)| formatting["bold"] != json!(true)),
+        "{runs:?}"
+    );
+    assert_eq!(
+        runs.iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<String>(),
+        "Alpha bold and italic end."
+    );
+}
+
+fn paragraph_alignment_spacing_and_indent_are_written(body: Body) {
+    let (original, doc) = opened(body);
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &select(PLAIN),
+        &ParaAttrDelta {
+            alignment: Patch::Set("right".to_owned()),
+            space_before: Patch::Set(360.0),
+            indent_left: Patch::Set(1440.0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &select(SPACED),
+        &ParaAttrDelta {
+            alignment: Patch::Clear,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[PLAIN, SPACED]);
+    let document = reopened(&saved);
+    let plain = &paragraph(&document, PLAIN)["formatting"];
+    assert_eq!(plain["alignment"], json!("right"));
+    assert_eq!(plain["spaceBefore"], json!(360.0));
+    assert_eq!(plain["indentLeft"], json!(1440.0));
+    let spaced = &paragraph(&document, SPACED)["formatting"];
+    assert!(
+        spaced["alignment"].is_null() || spaced["alignment"] == json!("left"),
+        "{spaced}"
+    );
+    assert_eq!(spaced["spaceBefore"], json!(240.0));
+    assert_eq!(text(&document, PLAIN), fixture::PLAIN_TEXT);
+}
+
+fn paragraph_style_changes_are_written(body: Body) {
+    let (original, doc) = opened(body);
+    let styles = StyleResolver::from_parts(&super::unzip(&original).unwrap()).unwrap();
+    doc.restyle_paragraphs(&ctx(), &select(PLAIN), "Heading1", &styles)
+        .unwrap();
+    doc.restyle_paragraphs(&ctx(), &select(HEADING), "Heading2", &styles)
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[PLAIN, HEADING]);
+    let document = reopened(&saved);
+    assert_eq!(
+        paragraph(&document, PLAIN)["formatting"]["styleId"],
+        json!("Heading1")
+    );
+    assert_eq!(
+        paragraph(&document, HEADING)["formatting"]["styleId"],
+        json!("Heading2")
+    );
+    assert_eq!(text(&document, HEADING), "Heading one");
+}
+
+fn a_paragraph_joins_the_numbered_list_above_it(body: Body) {
+    let (original, doc) = opened(body);
+    let attrs = doc
+        .ensure_list_definition(&ctx(), "body", SPACED, ListKind::Numbered)
+        .unwrap();
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &select(SPACED),
+        &ParaAttrDelta {
+            other: attrs
+                .into_iter()
+                .map(|(key, value)| (key, Some(value)))
+                .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[SPACED]);
+    let numbering = &paragraph(&reopened(&saved), SPACED)["formatting"]["numPr"];
+    assert_eq!(numbering["numId"], json!(1.0), "{numbering}");
+    assert_eq!(numbering["ilvl"], json!(0.0), "{numbering}");
+}
+
+fn a_list_item_taken_off_its_list_loses_its_numbering(body: Body) {
+    let (original, doc) = opened(body);
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &select(LIST_TWO),
+        &ParaAttrDelta {
+            other: [("numPr".to_owned(), None)].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[LIST_TWO]);
+    let document = reopened(&saved);
+    let formatting = &paragraph(&document, LIST_TWO)["formatting"];
+    let numbered = formatting["numPr"]["numId"]
+        .as_f64()
+        .is_some_and(|id| id != 0.0);
+    assert!(!numbered, "{formatting}");
+    assert_eq!(
+        paragraph(&document, LIST_ONE)["formatting"]["numPr"]["numId"],
+        json!(1.0)
+    );
+}
+
+fn source_para_ids(original: &[u8]) -> Vec<String> {
+    let document = entries(original).remove("word/document.xml").unwrap();
+    paragraph_spans(std::str::from_utf8(&document).unwrap())
+        .into_iter()
+        .filter_map(para_id)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn split_paragraphs_save_with_new_word_paragraph_ids(body: Body) {
+    let (original, doc) = opened(body);
+    doc.split_paragraph(&ctx(), at(&doc, "body", RUNS, 6), None)
+        .unwrap();
+    let end = at(
+        &doc,
+        "body",
+        PLAIN,
+        TABLE_BEFORE_PLAIN + fixture::PLAIN_TEXT.len() as u32,
+    );
+    let after_plain = doc.split_paragraph(&ctx(), end, None).unwrap();
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body", &after_plain.second_para_id, 0),
+        "A new paragraph.",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let document = reopened(&saved);
+    let paragraphs = document.paragraphs();
+    let ids: Vec<Option<&str>> = paragraphs.iter().map(|p| p.para_id.as_deref()).collect();
+    let texts: Vec<String> = paragraphs
+        .iter()
+        .map(|p| betteroffice_docx::get_paragraph_text(p))
+        .collect();
+    let runs_at = ids.iter().position(|id| *id == Some(RUNS)).unwrap();
+    assert_eq!(texts[runs_at], "Alpha ");
+    assert_eq!(texts[runs_at + 1], "bold and italic end.");
+    let plain_at = ids.iter().position(|id| *id == Some(PLAIN)).unwrap();
+    assert_eq!(texts[plain_at + 1], "A new paragraph.");
+    let used = source_para_ids(&original);
+    for new in [ids[runs_at + 1], ids[plain_at + 1]] {
+        let new = new.expect("a new paragraph has a Word paragraph ID");
+        assert!(
+            new.len() == 8 && u32::from_str_radix(new, 16).is_ok_and(|id| id < 0x8000_0000),
+            "{new} is not a valid w14:paraId"
+        );
+        assert!(!used.iter().any(|id| id == new), "{new} is already used");
+    }
+    assert_ne!(ids[runs_at + 1], ids[plain_at + 1]);
+    let tail = runs(&serde_json::to_value(paragraphs[runs_at + 1]).unwrap());
+    assert_eq!(tail[0], ("bold".to_owned(), json!({"bold": true})));
+}
+
+fn a_paragraph_split_from_a_heading_keeps_the_heading_style(body: Body) {
+    let (original, doc) = opened(body);
+    let split = doc
+        .split_paragraph(&ctx(), at(&doc, "body", HEADING, 11), None)
+        .unwrap();
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body", &split.second_para_id, 0),
+        "Heading two",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[]);
+    let document = reopened(&saved);
+    let new = document
+        .paragraphs()
+        .into_iter()
+        .find(|paragraph| betteroffice_docx::get_paragraph_text(paragraph) == "Heading two")
+        .map(|paragraph| serde_json::to_value(paragraph).unwrap())
+        .expect("the new heading is saved");
+    assert_eq!(new["formatting"]["styleId"], json!("Heading1"), "{new}");
+}
+
+fn a_deleted_paragraph_is_gone_and_its_neighbours_keep_their_bytes(body: Body) {
+    let (original, doc) = opened(body);
+    let start = at(&doc, "body", PLAIN, TABLE_BEFORE_PLAIN);
+    let next = at(&doc, "body", LAST, 0);
+    doc.delete_range(&ctx(), StoryRange::new("body", start.index, next.index))
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[PLAIN, LAST]);
+    let document = reopened(&saved);
+    let texts: Vec<String> = document
+        .paragraphs()
+        .iter()
+        .map(|paragraph| betteroffice_docx::get_paragraph_text(paragraph))
+        .collect();
+    assert!(!texts.iter().any(|text| text == fixture::PLAIN_TEXT));
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| *text == "Last paragraph of section one.")
+            .count(),
+        1
+    );
+    assert_eq!(text(&document, PLAIN), "Last paragraph of section one.");
+    assert_eq!(text(&document, fixture::SECOND_SECTION), "Second section.");
+}
+
+fn text_typed_in_a_table_cell_is_saved_in_that_cell(body: Body) {
+    let (original, doc) = opened(body);
+    doc.insert_text(
+        &ctx(),
+        Position::new("body:t0:r0c0", 4),
+        " edited",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[CELL]);
+    let document = reopened(&saved);
+    assert_eq!(text(&document, CELL), "Cell edited A1");
+    assert_eq!(text(&document, "1000001A"), "Cell B1");
+}
+
+fn comments(document: &betteroffice_docx::Document) -> Vec<Value> {
+    serde_json::to_value(&document.model().body.comments)
+        .unwrap()
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn comment_text(comment: &Value) -> String {
+    fn collect(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                if map.get("type") == Some(&json!("text")) {
+                    out.push_str(map["text"].as_str().unwrap_or_default());
+                }
+                map.values().for_each(|value| collect(value, out));
+            }
+            Value::Array(items) => items.iter().for_each(|value| collect(value, out)),
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    collect(&comment["content"], &mut out);
+    out
+}
+
+fn comment_marks(paragraph: &Value) -> Vec<(String, f64)> {
+    paragraph["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| {
+            node["type"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("commentRange"))
+        })
+        .map(|node| {
+            (
+                node["type"].as_str().unwrap().to_owned(),
+                node["id"].as_f64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn a_new_comment_and_its_reply_are_saved_on_their_range(body: Body) {
+    let (original, doc) = opened(body);
+    let range = word_range(&doc, RUNS, 6, 10);
+    let comment = doc
+        .add_comment(
+            std::slice::from_ref(&range),
+            "Grace Hopper",
+            "2026-12-10T00:00:00Z",
+            Any::from("Check this"),
+        )
+        .unwrap();
+    let reply = doc
+        .add_comment(
+            &[range],
+            "Ada",
+            "2026-12-10T01:00:00Z",
+            Any::from("Checked"),
+        )
+        .unwrap();
+    doc.update_comment_metadata(
+        &reply,
+        [("parentId".to_owned(), Any::from(comment.as_str()))].into(),
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let document = reopened(&saved);
+    let comments = comments(&document);
+    let find = |text: &str| {
+        comments
+            .iter()
+            .find(|comment| comment_text(comment) == text)
+            .unwrap_or_else(|| panic!("no comment says {text:?}: {comments:?}"))
+            .clone()
+    };
+    let (first, second) = (find("Check this"), find("Checked"));
+    assert_eq!(first["author"], json!("Grace Hopper"));
+    assert_eq!(first["initials"], json!("GH"));
+    assert_eq!(second["parentId"], first["id"]);
+    let id = first["id"].as_f64().unwrap();
+    let marks = comment_marks(&paragraph(&document, RUNS));
+    assert!(
+        marks.contains(&("commentRangeStart".to_owned(), id)),
+        "{marks:?}"
+    );
+    assert!(
+        marks.contains(&("commentRangeEnd".to_owned(), id)),
+        "{marks:?}"
+    );
+    assert_eq!(comments.len(), 3, "the source comment is kept");
+}
+
+fn resolving_a_comment_marks_it_done(body: Body) {
+    let (original, doc) = opened(body);
+    doc.update_comment_metadata("0", [("done".to_owned(), Any::Bool(true))].into())
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[]);
+    let comments = comments(&reopened(&saved));
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0]["done"], json!(true), "{}", comments[0]);
+    assert_eq!(comment_text(&comments[0]), fixture::COMMENT_TEXT);
+}
+
+fn a_deleted_comment_leaves_no_range_or_reference_behind(body: Body) {
+    let (original, doc) = opened(body);
+    doc.apply_raw_ops(
+        "body",
+        vec![RawOp::RemoveComment { id: "0".to_owned() }],
+        &ctx(),
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[COMMENTED, fixture::COMMENT_PARAGRAPH]);
+    let document = reopened(&saved);
+    assert!(comments(&document).is_empty());
+    let commented = paragraph(&document, COMMENTED);
+    assert!(comment_marks(&commented).is_empty(), "{commented}");
+    assert!(
+        !commented.to_string().contains("commentReference"),
+        "{commented}"
+    );
+    assert_eq!(text(&document, COMMENTED), "Commented words after");
+}
+
+macro_rules! on_both_bodies {
+    ($($name:ident,)*) => {
+        mod spliced_body {
+            $(#[test]
+            fn $name() {
+                super::$name(super::Body::Spliced);
+            })*
+        }
+        mod rewritten_body {
+            $(#[test]
+            fn $name() {
+                super::$name(super::Body::Rewritten);
+            })*
+        }
+    };
+}
+
+fn text_typed_at_the_start_of_a_paragraph_joins_its_first_run(body: Body) {
+    let (original, doc) = opened(body);
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body", RUNS, 0),
+        "S",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let runs = runs(&paragraph(&reopened(&saved), RUNS));
+    assert_eq!(runs[0].0, "SAl", "{runs:?}");
+}
+
+fn underline_a_style_gives_is_turned_off_explicitly(body: Body) {
+    let (original, doc) = opened(body);
+    doc.toggle_format(
+        &ctx(),
+        word_range(&doc, INLINE, 24, 28),
+        SimpleFormat::Underline,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[INLINE]);
+    let inline = paragraph(&reopened(&saved), INLINE);
+    let link = inline["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["type"] == "hyperlink")
+        .unwrap_or_else(|| panic!("the link is kept: {inline}"));
+    let run = &link["children"][0];
+    assert_eq!(run["content"][0]["text"], json!("link"), "{link}");
+    assert_eq!(
+        run["formatting"]["underline"]["style"],
+        json!("none"),
+        "{link}"
+    );
+}
+
+on_both_bodies! {
+    text_typed_at_the_start_of_a_paragraph_joins_its_first_run,
+    underline_a_style_gives_is_turned_off_explicitly,
+    a_save_without_edits_is_the_source_package,
+    an_edit_the_save_cannot_write_is_refused,
+    typed_text_lands_in_the_run_it_was_typed_into,
+    bold_applied_to_a_range_splits_only_the_runs_it_covers,
+    character_formatting_set_on_a_range_reaches_its_runs,
+    formatting_removed_from_a_source_run_is_turned_off,
+    paragraph_alignment_spacing_and_indent_are_written,
+    paragraph_style_changes_are_written,
+    a_paragraph_joins_the_numbered_list_above_it,
+    a_list_item_taken_off_its_list_loses_its_numbering,
+    split_paragraphs_save_with_new_word_paragraph_ids,
+    a_paragraph_split_from_a_heading_keeps_the_heading_style,
+    a_deleted_paragraph_is_gone_and_its_neighbours_keep_their_bytes,
+    text_typed_in_a_table_cell_is_saved_in_that_cell,
+    a_new_comment_and_its_reply_are_saved_on_their_range,
+    resolving_a_comment_marks_it_done,
+    a_deleted_comment_leaves_no_range_or_reference_behind,
+}
