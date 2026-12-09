@@ -463,7 +463,7 @@ mod tests {
             run("large", r#"<w:sz w:val="36"/>"#),
         ]
         .concat();
-        let borders = r#"<w:tblBorders><w:top w:val="single" w:sz="8" w:color="000000"/><w:left w:val="single" w:sz="8" w:color="000000"/><w:bottom w:val="double" w:sz="8" w:color="2040A0"/><w:right w:val="single" w:sz="8" w:color="000000"/><w:insideH w:val="dashed" w:sz="8" w:color="000000"/><w:insideV w:val="single" w:sz="8" w:color="000000"/></w:tblBorders>"#;
+        let borders = r#"<w:tblBorders><w:top w:val="single" w:sz="8" w:color="000000"/><w:left w:val="single" w:sz="8" w:color="000000"/><w:bottom w:val="double" w:sz="24" w:color="2040A0"/><w:right w:val="single" w:sz="8" w:color="000000"/><w:insideH w:val="dashed" w:sz="8" w:color="000000"/><w:insideV w:val="single" w:sz="8" w:color="000000"/></w:tblBorders>"#;
         let row = format!("<w:tr>{}{}</w:tr>", cell("Shaded cell", "D0E8FF"), cell("Plain cell", "FFFFFF"));
         let table = format!(r#"<w:tbl><w:tblPr>{borders}</w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>{row}{row}</w:tbl>"#);
         let body = format!("<w:p>{runs}</w:p>{}{table}<w:p/>", format!("<w:p>{runs}</w:p>").repeat(6));
@@ -482,7 +482,7 @@ mod tests {
         let theirs = decode(&theirs.bytes).unwrap();
         assert_eq!((ours.width(), ours.height()), (theirs.width, theirs.height));
         let (mut inked, mut differing) = (0, 0);
-        for (a, b) in ours.pixels().chunks_exact(4).zip(theirs.pixels.chunks_exact(4)) {
+        for (a, b) in ours.pixels().as_chunks::<4>().0.iter().zip(theirs.pixels.as_chunks::<4>().0) {
             if a[..3].iter().chain(&b[..3]).any(|channel| *channel < 245) {
                 inked += 1;
             }
@@ -491,6 +491,6 @@ mod tests {
             }
         }
         assert!(inked > 20_000, "the page has too little ink to compare: {inked} pixels");
-        assert!(differing * 200 < inked, "{differing} of {inked} inked pixels differ from docx-raster");
+        assert!(differing == 0, "{differing} of {inked} inked pixels differ from docx-raster");
     }
 }
