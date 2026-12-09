@@ -819,9 +819,21 @@ impl Engine {
                 measure: serde_json::from_str(entry.measure.get()).map_err(|e| e.to_string())?,
             });
         }
-        let mut input = Input { measured, options: mirror.layout_options.clone() };
-        let layout = docx_layout::compute_layout_input(&mut input).map_err(|e| e.to_string())?;
-        let placed = serde_json::to_value(&layout.pages.first().ok_or("the layout has no page")?.fragments).map_err(|e| e.to_string())?;
+        let lay = |measured: Vec<MeasuredBlock>, options: LayoutOptions| -> Result<(Input, Value), String> {
+            let mut input = Input { measured, options };
+            let layout = docx_layout::compute_layout_input(&mut input).map_err(|e| e.to_string())?;
+            let placed = serde_json::to_value(&layout.pages.first().ok_or("the layout has no page")?.fragments).map_err(|e| e.to_string())?;
+            Ok((input, placed))
+        };
+        let (mut input, mut placed) = lay(measured.clone(), mirror.layout_options.clone())?;
+        let lower = lead["y"].as_f64().unwrap_or(0.0) - placed[0]["y"].as_f64().unwrap_or(0.0);
+        if lower.abs() > 0.01 {
+            let mut options = mirror.layout_options.clone();
+            for margins in options.margins.iter_mut().chain(&mut options.final_margins) {
+                margins.top += lower;
+            }
+            (input, placed) = lay(measured, options)?;
+        }
         let placed = placed.as_array().ok_or("the layout has no fragments")?;
         let first = placed.first().ok_or("the layout has no fragments")?;
         let (dx, dy) = (
@@ -2239,6 +2251,23 @@ mod tests {
 
         while engine.undo(false).unwrap() {}
         assert_eq!(paragraphs(&mut engine), texts);
+    }
+
+    #[test]
+    fn enter_on_a_full_page_draws_that_page_as_a_full_relayout_does() {
+        let paragraphs: Vec<String> = (0..20).map(|seed| sentence(seed, 70)).collect();
+        let mut engine = Engine::open(&docx(&[paragraphs])).unwrap();
+        engine.build_rest().unwrap();
+
+        engine.select(at(3, 10), at(3, 10));
+        engine.enter().unwrap();
+        engine.enter().unwrap();
+        engine.enter().unwrap();
+
+        assert!(engine.has_pending(), "the Enter took the slow path");
+        let patched = pages(&engine).remove(0);
+        engine.flush().unwrap();
+        assert!(patched == pages(&engine)[0], "the patched first page differs from the full relayout");
     }
 
     #[test]
