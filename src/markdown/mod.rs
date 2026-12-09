@@ -7,6 +7,6 @@ pub mod editor;
 pub mod highlight;
 #[expect(dead_code, unused_variables, reason = "interface for M3, unused until that ticket lands")]
 pub mod parse;
-#[expect(dead_code, unused_variables, reason = "interface for M4, unused until that ticket lands")]
+#[expect(dead_code, reason = "the link and image policy for M7, unused until that ticket lands")]
 pub mod resources;
 pub mod view;
