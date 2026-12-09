@@ -5,6 +5,7 @@ mod controls;
 mod docx {
     pub mod clipboard;
     pub mod engine;
+    pub mod find;
     pub mod host;
     pub mod pages;
     pub mod paint;
@@ -12,6 +13,7 @@ mod docx {
     #[cfg(test)]
     mod sample;
     pub mod save;
+    pub mod toolbar;
     pub mod view;
 }
 mod format;
@@ -21,6 +23,7 @@ mod pdf;
 mod recent;
 mod register;
 mod theme;
+mod toolbar;
 mod pptx {
     pub mod deck;
     pub mod paint;

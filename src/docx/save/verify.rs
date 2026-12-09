@@ -205,6 +205,11 @@ const REVISION_KEYS: [&str; 2] = ["ins", "del"];
 
 const IDENTITY_KEYS: [&str; 6] = ["id", "rId", "paraId", "docPr", "commentId", "src"];
 
+/// BetterOffice copies a style's complex-script bold and italic onto runs
+/// when it restyles a paragraph but not when it seeds one, so these never
+/// read back the way they were edited.
+const STYLE_ONLY_KEYS: [&str; 2] = ["boldCs", "italicCs"];
+
 pub fn normal(value: &Value) -> Option<Value> {
     match value {
         Value::Null | Value::Bool(false) => None,
@@ -228,7 +233,9 @@ pub fn normal(value: &Value) -> Option<Value> {
 
 fn normal_map<'a>(entries: impl Iterator<Item = (&'a String, &'a Value)>) -> Map<String, Value> {
     entries
-        .filter(|(key, _)| !key.starts_with('_') && !IDENTITY_KEYS.contains(&key.as_str()))
+        .filter(|(key, _)| {
+            !key.starts_with('_') && !IDENTITY_KEYS.contains(&key.as_str()) && !STYLE_ONLY_KEYS.contains(&key.as_str())
+        })
         .filter_map(|(key, value)| normal(value).map(|value| (key.clone(), value)))
         .collect()
 }

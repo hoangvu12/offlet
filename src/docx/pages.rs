@@ -15,8 +15,13 @@ use zgx::theme::Themes;
 
 use super::clipboard;
 use super::engine::{Change, ClipParagraph, Engine, Layout, Selection};
+use super::engine::find::Query;
+use super::engine::formatting::{Command, Formatting, List, Marks, StyleList};
+use super::find::{self, Search};
 use super::host::{Host, Update};
 use super::paint::{Glyphs, Images, paint_page};
+use super::toolbar::toolbar;
+use crate::xlsx::find::Mode;
 use crate::app::App;
 use crate::theme;
 
@@ -25,6 +30,7 @@ const GAP: f32 = 16.;
 const LINE: f32 = 48.;
 const BLINK: Duration = Duration::from_millis(530);
 const SELECTION: Color = Color(51, 144, 255, 80);
+const MATCH: Color = Color(255, 200, 0, 90);
 const CLEAR: Color = Color(0, 0, 0, 0);
 
 #[derive(Clone, PartialEq)]
@@ -55,6 +61,10 @@ pub struct Pages {
     saved_job: u64,
     dropped: Vec<String>,
     copied: Option<(String, Vec<ClipParagraph>)>,
+    pending: Option<Marks>,
+    styles: StyleList,
+    matches: Vec<Selection>,
+    match_rects: Vec<Rect>,
 }
 
 impl Pages {
@@ -79,6 +89,10 @@ impl Pages {
             saved_job: 0,
             dropped: Vec::new(),
             copied: None,
+            pending: None,
+            styles: update.styles,
+            matches: Vec::new(),
+            match_rects: Vec::new(),
         };
         pages.glyphs.add(update.outlines);
         pages.place_pages();
@@ -105,8 +119,75 @@ impl Pages {
             }
             self.known = update.selection;
         }
+        let synced = self.caret.as_ref().map(|caret| (caret.anchor.clone(), caret.head.clone())) == self.known;
+        self.pending = update.pending.filter(|_| synced);
         self.place_pages();
         update.change.filter(|_| !before_save)
+    }
+
+    pub fn formatting(&self) -> Formatting {
+        let Some(caret) = &self.caret else { return Formatting::default() };
+        let mut formatting = self.layout.formatting(&caret.anchor, &caret.head);
+        if let Some(pending) = &self.pending {
+            formatting.marks = pending.clone();
+        }
+        formatting
+    }
+
+    pub fn styles(&self) -> StyleList {
+        self.styles.clone()
+    }
+
+    pub fn format(&mut self, command: Command) {
+        self.edit(move |engine| engine.format(command));
+    }
+
+    pub fn heading(&self, level: u8) -> Option<Command> {
+        let (id, name) = (format!("Heading{level}"), format!("Heading {level}"));
+        let style = self.styles.iter().find(|style| style.id == id || style.name.eq_ignore_ascii_case(&name))?;
+        Some(Command::Style(style.id.clone()))
+    }
+
+    fn in_list(&self) -> bool {
+        self.formatting().look.list.is_some()
+    }
+
+    pub fn find(&mut self, query: &Query) {
+        self.matches = if query.text.is_empty() { Vec::new() } else { self.layout.find(query) };
+        self.match_rects = self.matches.iter().flat_map(|(from, to)| self.rects(from, to)).collect();
+    }
+
+    pub fn matches(&self) -> (Option<usize>, usize) {
+        let here = self.caret.as_ref().map(|caret| (caret.anchor.clone(), caret.head.clone()));
+        (self.matches.iter().position(|found| Some(found) == here.as_ref()), self.matches.len())
+    }
+
+    pub fn step_match(&mut self, forward: bool) {
+        let Some(caret) = &self.caret else { return };
+        let layout = &self.layout;
+        let found = if forward {
+            self.matches.iter().find(|(from, _)| layout.order(from, &caret.head).is_gt())
+        } else {
+            let start = if layout.order(&caret.anchor, &caret.head).is_le() { &caret.anchor } else { &caret.head };
+            self.matches.iter().rev().find(|(from, _)| layout.order(from, start).is_lt())
+        };
+        let Some((from, to)) = found.or(if forward { self.matches.first() } else { self.matches.last() }).cloned() else { return };
+        self.put(from, false, false, None);
+        self.put(to, true, false, None);
+        self.select_now();
+    }
+
+    pub fn replace(&mut self, query: Query, with: String, all: bool) {
+        let here = self.caret.as_ref().map(|caret| (caret.anchor.clone(), caret.head.clone()));
+        let targets: Vec<Selection> = match all {
+            true => self.matches.clone(),
+            false => self.matches.iter().filter(|found| Some(*found) == here.as_ref()).cloned().collect(),
+        };
+        if targets.is_empty() {
+            self.step_match(true);
+            return;
+        }
+        self.edit(move |engine| engine.replace(&query, targets, &with));
     }
 
     pub fn save(&mut self) -> Result<Vec<u8>, String> {
@@ -265,8 +346,12 @@ impl Pages {
 
     fn selection(&self) -> Vec<Rect> {
         let Some(caret) = self.caret.as_ref().filter(|caret| caret.anchor != caret.head) else { return Vec::new() };
+        self.rects(&caret.anchor, &caret.head)
+    }
+
+    fn rects(&self, from: &Loc, to: &Loc) -> Vec<Rect> {
         self.layout
-            .range_rects(&caret.anchor, &caret.head)
+            .range_rects(from, to)
             .into_iter()
             .filter_map(|rect| {
                 let frame = self.frames.get(rect.page_index)?;
@@ -276,6 +361,7 @@ impl Pages {
     }
 
     fn put(&mut self, head: Loc, extend: bool, upstream: bool, goal_x: Option<f64>) {
+        self.pending = None;
         let anchor = match &self.caret {
             Some(caret) if extend => caret.anchor.clone(),
             _ => head.clone(),
@@ -333,6 +419,7 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
         let moved = cx.state(0_u64);
         let shown = cx.state(true);
         let node: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
+        let proxy: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
         cx.tasks().spawn({
             let (moved, shown) = (moved.clone(), shown.clone());
             async move {
@@ -402,7 +489,11 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
                 moved.get();
                 app.revision.get();
                 let mut canvas = Canvas::new();
-                for rect in pages.borrow().selection() {
+                let pages = pages.borrow();
+                for rect in &pages.match_rects {
+                    canvas.fill(Path::rectangle(*rect), MATCH);
+                }
+                for rect in pages.selection() {
                     canvas.fill(Path::rectangle(rect), SELECTION);
                 }
                 canvas
@@ -434,7 +525,6 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
             })
         };
 
-        let proxy: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
         let typed = cx.state(String::new());
         let composing = cx.state(false);
         let seen: Rc<RefCell<String>> = Rc::default();
@@ -462,8 +552,20 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
         };
         cx.retain(commit);
 
+        let search = Search::new(cx);
+        let searching = {
+            let (app, pages, moved, search) = (app.clone(), pages.clone(), moved.clone(), search.clone());
+            cx.runtime().effect(move || {
+                app.revision.get();
+                let query = search.query();
+                pages.borrow_mut().find(&query);
+                bump(&moved);
+            })
+        };
+        cx.retain(searching);
+
         let field = {
-            let handler = keys(&app, &pages, &size, &moved, &proxy);
+            let handler = keys(&app, &pages, &size, &moved, &proxy, &search);
             let (app, pages, size, moved, composing) = (app.clone(), pages.clone(), size.clone(), moved.clone(), composing.clone());
             let mounted = (proxy.clone(), composing.clone());
             text_input("Document text", typed)
@@ -510,10 +612,11 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
         };
 
         let events = events(&app, &pages, &size, &moved, &node, &proxy);
-        div()
+        let page_area = div()
             .relative()
+            .grow()
+            .min_h(0.)
             .w_full()
-            .h_full()
             .overflow_hidden()
             .focus_on_press(false)
             .cursor(Cursor::Text)
@@ -526,10 +629,18 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
             .child(highlight)
             .child(caret)
             .child(field)
+            .child(find::panel(&app, &pages, &search, &moved, &proxy));
+        column().w_full().h_full().child(toolbar(&app, &pages, &moved, &proxy)).child(page_area)
     })
 }
 
-fn bump(moved: &Signal<u64>) {
+pub fn refocus(proxy: &Rc<RefCell<Option<NodeHandle>>>) {
+    if let Some(proxy) = proxy.borrow().as_ref() {
+        proxy.focus();
+    }
+}
+
+pub fn bump(moved: &Signal<u64>) {
     moved.set(moved.with_untracked(|m| m.wrapping_add(1)));
 }
 
@@ -551,8 +662,9 @@ fn keys(
     size: &Signal<(f32, f32)>,
     moved: &Signal<u64>,
     proxy: &Rc<RefCell<Option<NodeHandle>>>,
+    search: &Search,
 ) -> impl FnMut(&mut EventContext) + 'static {
-    let (app, pages, size, moved, proxy) = (app.clone(), pages.clone(), size.clone(), moved.clone(), proxy.clone());
+    let (app, pages, size, moved, proxy, search) = (app.clone(), pages.clone(), size.clone(), moved.clone(), proxy.clone(), search.clone());
     move |e: &mut EventContext| {
         let InputEvent::KeyDown { key, modifiers, .. } = e.event.clone() else { return };
         if composing_in(&proxy) {
@@ -560,13 +672,45 @@ fn keys(
         }
         let view = size.with_untracked(|s| *s);
         let screen = ((view.1 - LINE) / app.zoom.get()).max(LINE);
-        let (ctrl, shift) = (modifiers.control, modifiers.shift);
+        let (ctrl, shift, alt) = (modifiers.control, modifiers.shift, modifiers.alt);
         let character = match &key {
             Key::Character(c) => c.to_lowercase(),
             _ => String::new(),
         };
+        if ctrl && !alt && matches!(character.as_str(), "f" | "h") {
+            search.open(if character == "h" { Mode::Replace } else { Mode::Find });
+            e.prevent_default();
+            e.stop_propagation();
+            return;
+        }
         let mut document = pages.borrow_mut();
+        let shortcut = match character.as_str() {
+            _ if !ctrl => None,
+            "1" | "2" | "3" if alt => document.heading(character.parse().unwrap_or(1)),
+            _ if alt => None,
+            "b" => Some(Command::Bold),
+            "i" => Some(Command::Italic),
+            "u" => Some(Command::Underline),
+            "e" => Some(Command::Align("center")),
+            "l" if shift => Some(Command::List(List::Bullet)),
+            "l" => Some(Command::Align("left")),
+            "r" => Some(Command::Align("right")),
+            "j" => Some(Command::Align("both")),
+            _ => None,
+        };
+        if let Some(command) = shortcut {
+            document.format(command);
+            drop(document);
+            bump(&moved);
+            e.prevent_default();
+            e.stop_propagation();
+            return;
+        }
         let handled = match (&key, character.as_str()) {
+            (Key::Tab, _) if !ctrl && document.in_list() && document.caret.as_ref().is_some_and(|caret| caret.anchor != caret.head || caret.head.offset == 0) => {
+                document.format(Command::Indent(!shift));
+                true
+            }
             (_, "z") if ctrl => {
                 document.edit(move |engine| engine.undo(shift).map(drop));
                 true

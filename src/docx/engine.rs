@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
 use docx_edit::{
     DocUndoManager, EditCtx, EditingDoc, EngineSession, FormatPolicy, GeometryRead, ListKind, Loc,
-    MergeDirection, ParaAttrDelta, ParaSelector, RichRun, SegmentContent, StoryRange,
+    MergeDirection, ParaAttrDelta, ParaSelector, Position, RichRun, SegmentContent, StoryRange,
 };
 use docx_layout::display_list::{DisplayList, DisplayPage, GlyphRunPrimitive, Primitive};
 use docx_layout::hit::{self, CaretRect, HitRegion, RangeRect, VerticalDirection};
@@ -16,6 +16,13 @@ use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 use yrs::Any;
 
+#[path = "engine/find.rs"]
+pub mod find;
+#[path = "engine/formatting.rs"]
+pub mod formatting;
+
+use formatting::Marks;
+
 const BODY: &str = "body";
 const POSITION_KEYS: [&str; 4] = ["pmStart", "pmEnd", "docStart", "docEnd"];
 const OBJECT: u16 = 0xFFFC;
@@ -23,6 +30,7 @@ const FIRST_PAGES: usize = 3;
 
 pub struct Engine {
     engine: EngineSession,
+    request: Value,
     measurement: MeasurementConfig,
     chains: BTreeMap<String, Vec<u32>>,
     layout: Layout,
@@ -32,6 +40,8 @@ pub struct Engine {
     history: DocUndoManager,
     change: Option<Change>,
     selection: Option<Selection>,
+    pending: Option<Marks>,
+    styles: formatting::StyleList,
     source: Vec<u8>,
 }
 
@@ -110,6 +120,9 @@ struct Paragraph {
     start: u64,
     length: u64,
     controls: Vec<[u64; 2]>,
+    lead: u32,
+    marks: Vec<(u32, Marks)>,
+    look: formatting::Look,
 }
 
 #[derive(Clone)]
@@ -136,6 +149,7 @@ impl Engine {
         .map_err(|e| e.to_string())?
         .document
         .package;
+        let styles = formatting::quick_styles(package.styles.as_ref());
         let package = serde_json::to_value(package).map_err(|e| e.to_string())?;
         let mut request = docx_edit::layout_request::region_layout_request(&package, 24.0);
         request["measurement"] = docx_edit::layout_request::measurement(&package);
@@ -146,18 +160,14 @@ impl Engine {
             serde_json::from_value(request["measurement"].clone()).map_err(|e| e.to_string())?;
         engine.set_local_lowering(true);
         engine.layout_document_with_regions_retained(&request.to_string())?;
-        let mut extras = json!({ "fontChains": chains });
-        if let Some(headers_footers) = engine.retained_headers_footers_json()? {
-            extras["headersFooters"] =
-                serde_json::from_str(&headers_footers).map_err(|e| e.to_string())?;
-        }
         engine.set_display_window(Some(0..FIRST_PAGES));
-        engine.build_display_list_frame(&extras.to_string(), 0)?;
+        engine.build_display_list_frame(&display_extras(&engine, &chains)?, 0)?;
         let layout = snapshot(&engine)?;
         let history = engine.doc().undo_manager();
         let selection = layout.first().map(|at| (at.clone(), at));
         Ok(Self {
             engine,
+            request,
             measurement,
             chains,
             layout,
@@ -167,6 +177,8 @@ impl Engine {
             history,
             change: None,
             selection,
+            pending: None,
+            styles,
             source: bytes.to_vec(),
         })
     }
@@ -238,16 +250,12 @@ impl Engine {
         self.history.add_undo_barrier();
         let doc = self.engine.doc();
         let ctx = edit_ctx();
-        for edit in self.edits.drain(..) {
+        for edit in std::mem::take(&mut self.edits) {
             match edit {
-                Edit::Insert(at, text) => {
-                    let at = doc.locate(&at).map_err(|e| e.to_string())?;
-                    doc.insert_text(&ctx, at, &text, FormatPolicy::Inherit)
-                }
+                Edit::Insert(at, text) => doc.insert_text(&ctx, self.locate(&at)?, &text, FormatPolicy::Inherit),
                 Edit::Delete(from, to) => {
-                    let start = doc.locate(&from).map_err(|e| e.to_string())?.index;
-                    let end = doc.locate(&to).map_err(|e| e.to_string())?.index;
-                    doc.delete_range(&ctx, StoryRange::new(from.story, start, end))
+                    let range = StoryRange::new(from.story.clone(), self.locate(&from)?.index, self.locate(&to)?.index);
+                    doc.delete_range(&ctx, range)
                 }
             }
             .map_err(|e| e.to_string())?;
@@ -284,6 +292,9 @@ impl Engine {
     }
 
     pub fn select(&mut self, anchor: Loc, head: Loc) {
+        if self.selection.as_ref() != Some(&(anchor.clone(), head.clone())) {
+            self.pending = None;
+        }
         self.selection = Some((anchor, head));
     }
 
@@ -299,7 +310,9 @@ impl Engine {
         }
         if !text.is_empty() {
             self.insert(&at, text)?;
-            at.offset += text.encode_utf16().count() as u32;
+            let end = Loc { offset: at.offset + text.encode_utf16().count() as u32, ..at.clone() };
+            self.mark_typed(&at, &end)?;
+            at = end;
         }
         self.put(at);
         Ok(())
@@ -337,9 +350,10 @@ impl Engine {
         let at = self.take_selection()?;
         self.flush()?;
         self.history.add_undo_barrier();
-        let doc = self.engine.doc();
-        let position = doc.locate(&at).map_err(|e| e.to_string())?;
-        let split = doc
+        let position = self.locate(&at)?;
+        let split = self
+            .engine
+            .doc()
             .split_paragraph(&edit_ctx(), position, None)
             .map_err(|e| e.to_string())?;
         self.change = Some(Change::Edited);
@@ -464,9 +478,15 @@ impl Engine {
         self.change = Some(Change::Edited);
         self.relayout()?;
         if let Some(range) = receipt.range {
-            self.put(range.start);
+            let lead = self.layout.outline.find(&range.start).map_or(0, |index| self.layout.outline.0[index].lead);
+            self.put(Loc { offset: range.start.offset.saturating_sub(lead), ..range.start });
         }
         Ok(())
+    }
+
+    fn locate(&self, at: &Loc) -> Result<Position, String> {
+        let lead = self.layout.outline.find(at).map_or(0, |index| self.layout.outline.0[index].lead);
+        self.engine.doc().locate(&Loc { offset: at.offset + lead, ..at.clone() }).map_err(|e| e.to_string())
     }
 
     fn take_selection(&mut self) -> Result<Loc, String> {
@@ -498,6 +518,24 @@ impl Engine {
     fn relayout(&mut self) -> Result<(), String> {
         let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
         self.engine.apply_and_layout(BODY, epoch)?;
+        self.snapshot()
+    }
+
+    fn relayout_with_new_faces(&mut self) -> Result<(), String> {
+        let chains = font_chains(&self.engine.layout_font_requirements_json(&self.request.to_string())?)?;
+        if chains == self.chains {
+            return self.relayout();
+        }
+        self.request["measurement"]["fontChains"] = json!(chains);
+        self.measurement = serde_json::from_value(self.request["measurement"].clone()).map_err(|e| e.to_string())?;
+        self.chains = chains;
+        let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
+        self.engine.layout_document_with_regions_retained(&self.request.to_string())?;
+        self.engine.build_display_list_frame(&display_extras(&self.engine, &self.chains)?, epoch)?;
+        self.snapshot()
+    }
+
+    fn snapshot(&mut self) -> Result<(), String> {
         self.layout = snapshot(&self.engine)?;
         self.mirror = None;
         self.patch = None;
@@ -707,13 +745,19 @@ fn snapshot(engine: &EngineSession) -> Result<Layout, String> {
     let mut paragraphs = Vec::new();
     for (story, outline) in stories {
         let mut texts = story_texts(doc, &story)?;
-        paragraphs.extend(outline.paragraphs.into_iter().map(|paragraph| Paragraph {
-            story: story.clone(),
-            text: texts.remove(&paragraph.para_id).unwrap_or_default(),
-            para: paragraph.para_id,
-            start: outline.content_start + paragraph.display_start,
-            length: paragraph.length,
-            controls: paragraph.controls,
+        paragraphs.extend(outline.paragraphs.into_iter().map(|paragraph| {
+            let Read { text, lead, marks, look } = texts.remove(&paragraph.para_id).unwrap_or_default();
+            Paragraph {
+                story: story.clone(),
+                text,
+                lead,
+                marks,
+                look,
+                para: paragraph.para_id,
+                start: outline.content_start + paragraph.display_start,
+                length: paragraph.length,
+                controls: paragraph.controls,
+            }
         }));
     }
     paragraphs.sort_by_key(|paragraph| paragraph.start);
@@ -758,12 +802,12 @@ fn iso_time(seconds: u64) -> String {
 }
 
 fn changed_at(before: &Outline, after: &Outline) -> Option<Loc> {
-    let index = before
-        .0
-        .iter()
-        .zip(&after.0)
-        .position(|(old, new)| old.para != new.para || old.text != new.text)
-        .unwrap_or(before.0.len().min(after.0.len()));
+    let differs = before.0.iter().zip(&after.0).position(|(old, new)| old.para != new.para || old.text != new.text);
+    let index = match differs {
+        Some(index) => index,
+        None if before.0.len() == after.0.len() => return None,
+        None => before.0.len().min(after.0.len()),
+    };
     let paragraph = after.0.get(index).or_else(|| after.0.last())?;
     let old = before.0.get(index).map_or(&[][..], |old| &old.text[..]);
     let same = old
@@ -809,18 +853,34 @@ fn mirror(engine: &EngineSession) -> Result<Mirror, String> {
     })
 }
 
-fn story_texts(doc: &EditingDoc, story: &str) -> Result<HashMap<String, Vec<u16>>, String> {
+#[derive(Default)]
+struct Read {
+    text: Vec<u16>,
+    lead: u32,
+    marks: Vec<(u32, Marks)>,
+    look: formatting::Look,
+}
+
+fn story_texts(doc: &EditingDoc, story: &str) -> Result<HashMap<String, Read>, String> {
     let mut texts = HashMap::new();
-    let mut text = Vec::new();
+    let mut read = Read::default();
     for segment in doc.story_segments(story).map_err(|e| e.to_string())? {
+        let start = read.text.len() as u32;
         match segment.content {
-            SegmentContent::Text(value) => text.extend(value.encode_utf16()),
-            SegmentContent::OtherEmbed { kind, .. } if matches!(&*kind, "table" | "sdt") => {}
-            SegmentContent::OtherEmbed { .. } => text.push(OBJECT),
+            SegmentContent::Text(value) => read.text.extend(value.encode_utf16()),
+            SegmentContent::OtherEmbed { kind, .. } if matches!(&*kind, "table" | "sdt") => {
+                read.lead += 1;
+                continue;
+            }
+            SegmentContent::OtherEmbed { .. } => read.text.push(OBJECT),
             SegmentContent::Pilcrow(properties) => {
-                texts.insert(properties.para_id, std::mem::take(&mut text));
+                read.marks.push((start, formatting::marks(&segment.attributes)));
+                read.look = formatting::look(&properties.values);
+                texts.insert(properties.para_id, std::mem::take(&mut read));
+                continue;
             }
         }
+        read.marks.push((start, formatting::marks(&segment.attributes)));
     }
     Ok(texts)
 }
@@ -1154,6 +1214,8 @@ impl Outline {
         paragraph.length = paragraph.length.saturating_add_signed(delta);
         let from = (loc.offset as usize).min(paragraph.text.len());
         let to = (from + removed as usize).min(paragraph.text.len());
+        let added = inserted.encode_utf16().count() as u32;
+        paragraph.shift_marks(from as u32, (to - from) as u32, added);
         paragraph.text.splice(from..to, inserted.encode_utf16());
         for paragraph in &mut self.0 {
             if paragraph.start > start {
@@ -1359,6 +1421,14 @@ fn chain_key(family: &str, bold: bool, italic: bool) -> String {
         u8::from(bold),
         u8::from(italic)
     )
+}
+
+fn display_extras(engine: &EngineSession, chains: &BTreeMap<String, Vec<u32>>) -> Result<String, String> {
+    let mut extras = json!({ "fontChains": chains });
+    if let Some(headers_footers) = engine.retained_headers_footers_json()? {
+        extras["headersFooters"] = serde_json::from_str(&headers_footers).map_err(|e| e.to_string())?;
+    }
+    Ok(extras.to_string())
 }
 
 fn font_chains(requirements: &str) -> Result<BTreeMap<String, Vec<u32>>, String> {
@@ -1886,6 +1956,25 @@ mod tests {
         assert_eq!(last.offset, 15);
         assert!(layout.caret(&last).is_some());
         assert_eq!(layout.line_edge(&last, false, false).map(|home| home.offset), Some(0));
+    }
+
+    #[test]
+    fn typing_and_merging_after_a_table_land_at_the_caret() {
+        let cell = "<w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc>";
+        let table = format!("<w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr>{cell}</w:tr></w:tbl>");
+        let paragraphs_xml = "<w:p><w:r><w:t>After the table.</w:t></w:r></w:p><w:p><w:r><w:t>Next</w:t></w:r></w:p>";
+        let mut engine = Engine::open(&crate::docx::sample::docx(&format!("{table}{paragraphs_xml}"))).unwrap();
+        let last = engine.layout().outline.0.len() - 1;
+        let after = engine.layout().outline.0[last - 1].loc(15);
+        let next = engine.layout().outline.0[last].loc(0);
+
+        engine.select(after.clone(), after.clone());
+        engine.type_text(0, " Typed").unwrap();
+        engine.select(next.clone(), next);
+        engine.backspace(false).unwrap();
+
+        assert_eq!(&paragraphs(&mut engine)[last - 1..], ["After the table Typed.Next"]);
+        assert_eq!(caret(&engine), Loc { offset: 22, ..after });
     }
 
     #[test]
