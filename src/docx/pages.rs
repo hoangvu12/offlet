@@ -13,7 +13,7 @@ use zgx::reactive::Signal;
 use zgx::scene::{CanvasView, Color, Rect};
 use zgx::theme::Themes;
 
-use super::engine::Layout;
+use super::engine::{Change, Layout};
 use super::host::{Host, Update};
 use super::paint::{Glyphs, Images, paint_page};
 use crate::app::App;
@@ -42,6 +42,7 @@ pub struct Pages {
     width: f32,
     height: f32,
     caret: Option<Caret>,
+    depth: usize,
 }
 
 impl Pages {
@@ -55,6 +56,7 @@ impl Pages {
             width: 0.,
             height: 0.,
             caret: None,
+            depth: update.depth,
         };
         pages.glyphs.add(update.outlines);
         pages.place_pages();
@@ -66,10 +68,16 @@ impl Pages {
         &self.host
     }
 
-    pub fn absorb(&mut self, update: Update) {
+    pub fn absorb(&mut self, update: Update) -> Option<Change> {
         self.layout = update.layout;
         self.glyphs.add(update.outlines);
+        self.depth = update.depth;
         self.place_pages();
+        update.change
+    }
+
+    pub fn depth(&self) -> usize {
+        self.depth
     }
 
     fn place_pages(&mut self) {

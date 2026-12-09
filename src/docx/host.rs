@@ -1,23 +1,28 @@
 use std::collections::HashSet;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use docx_layout::display_list::{DisplayPage, Primitive};
 use ooxml_text::{FontId, GlyphOutline};
 
-use super::engine::{Engine, Layout};
+use super::engine::{Change, Engine, Layout};
 use super::paint::GlyphKey;
+
+const PAUSE: Duration = Duration::from_millis(600);
 
 pub struct Update {
     pub layout: Layout,
     pub outlines: Vec<(GlyphKey, GlyphOutline)>,
+    pub depth: usize,
+    pub change: Option<Change>,
 }
 
 type Job = Box<dyn FnOnce(&mut Engine) -> Result<(), String> + Send>;
 type Wake = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
 pub struct Host {
-    #[cfg_attr(not(test), expect(dead_code, reason = "typing (W7) sends its edits and flushes through it"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "typing (W7) sends its edits through it"))]
     jobs: Sender<Job>,
     updates: Receiver<Result<Update, String>>,
     wake: Wake,
@@ -48,19 +53,25 @@ impl Host {
                 };
                 drop(bytes);
                 let mut sent = HashSet::new();
-                if !send(Ok(update(&engine, &mut sent))) {
+                if !send(Ok(update(&mut engine, &mut sent))) {
                     return;
                 }
                 let rest = match engine.build_rest() {
-                    Ok(true) => Some(Ok(update(&engine, &mut sent))),
+                    Ok(true) => Some(Ok(update(&mut engine, &mut sent))),
                     Ok(false) => None,
                     Err(error) => Some(Err(error)),
                 };
                 if rest.is_some_and(|rest| !send(rest)) {
                     return;
                 }
-                for job in inbox {
-                    if !send(job(&mut engine).map(|()| update(&engine, &mut sent))) {
+                loop {
+                    let job: Job = match inbox.recv_timeout(PAUSE) {
+                        Ok(job) => job,
+                        Err(RecvTimeoutError::Timeout) if engine.has_pending() => Box::new(Engine::flush),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    };
+                    if !send(job(&mut engine).map(|()| update(&mut engine, &mut sent))) {
                         return;
                     }
                 }
@@ -79,13 +90,13 @@ impl Host {
         self.updates.try_recv().ok()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "typing (W7) sends its edits and flushes through it"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "typing (W7) sends its edits through it"))]
     pub fn run(&self, job: impl FnOnce(&mut Engine) -> Result<(), String> + Send + 'static) {
         let _ = self.jobs.send(Box::new(job));
     }
 }
 
-fn update(engine: &Engine, sent: &mut HashSet<GlyphKey>) -> Update {
+fn update(engine: &mut Engine, sent: &mut HashSet<GlyphKey>) -> Update {
     let layout = engine.layout().clone();
     let mut fresh: Vec<GlyphKey> = layout.pages().iter().flat_map(glyph_keys).filter(|key| sent.insert(*key)).collect();
     fresh.sort_unstable();
@@ -95,7 +106,7 @@ fn update(engine: &Engine, sent: &mut HashSet<GlyphKey>) -> Update {
             .filter_map(|key @ (font, glyph)| Some((key, store.outline_glyph(FontId::from_u32(font), u16::try_from(glyph).ok()?).ok()?)))
             .collect()
     });
-    Update { layout, outlines }
+    Update { layout, outlines, depth: engine.depth(), change: engine.take_change() }
 }
 
 fn glyph_keys(page: &DisplayPage) -> impl Iterator<Item = GlyphKey> + '_ {

@@ -97,7 +97,8 @@ impl Document {
         match self {
             Document::Workbook(doc) => doc.wb.history_state().undo_depth,
             Document::Markdown(md) => md.borrow().state(),
-            Document::Word(_) | Document::WordPages(_) | Document::Deck(_) | Document::Pdf => 0,
+            Document::WordPages(pages) => pages.borrow().depth(),
+            Document::Word(_) | Document::Deck(_) | Document::Pdf => 0,
         }
     }
 
