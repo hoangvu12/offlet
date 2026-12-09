@@ -6,7 +6,7 @@ use std::time::Duration;
 use docx_layout::display_list::{DisplayPage, Primitive};
 use ooxml_text::{FontId, GlyphOutline};
 
-use super::engine::{Change, Engine, Layout};
+use super::engine::{Change, Engine, Layout, Selection};
 use super::paint::GlyphKey;
 
 const PAUSE: Duration = Duration::from_millis(600);
@@ -16,13 +16,14 @@ pub struct Update {
     pub outlines: Vec<(GlyphKey, GlyphOutline)>,
     pub depth: usize,
     pub change: Option<Change>,
+    pub selection: Option<Selection>,
+    pub done: u64,
 }
 
 type Job = Box<dyn FnOnce(&mut Engine) -> Result<(), String> + Send>;
 type Wake = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
 pub struct Host {
-    #[cfg_attr(not(test), expect(dead_code, reason = "typing (W7) sends its edits through it"))]
     jobs: Sender<Job>,
     updates: Receiver<Result<Update, String>>,
     wake: Wake,
@@ -53,11 +54,12 @@ impl Host {
                 };
                 drop(bytes);
                 let mut sent = HashSet::new();
-                if !send(Ok(update(&mut engine, &mut sent))) {
+                let mut done = 0;
+                if !send(Ok(update(&mut engine, &mut sent, done))) {
                     return;
                 }
                 let rest = match engine.build_rest() {
-                    Ok(true) => Some(Ok(update(&mut engine, &mut sent))),
+                    Ok(true) => Some(Ok(update(&mut engine, &mut sent, done))),
                     Ok(false) => None,
                     Err(error) => Some(Err(error)),
                 };
@@ -65,13 +67,21 @@ impl Host {
                     return;
                 }
                 loop {
-                    let job: Job = match inbox.recv_timeout(PAUSE) {
-                        Ok(job) => job,
-                        Err(RecvTimeoutError::Timeout) if engine.has_pending() => Box::new(Engine::flush),
+                    let mut results = match inbox.recv_timeout(PAUSE) {
+                        Ok(job) => {
+                            done += 1;
+                            vec![job(&mut engine)]
+                        }
+                        Err(RecvTimeoutError::Timeout) if engine.has_pending() => vec![engine.flush()],
                         Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
-                    if !send(job(&mut engine).map(|()| update(&mut engine, &mut sent))) {
+                    while let Ok(job) = inbox.try_recv() {
+                        done += 1;
+                        results.push(job(&mut engine));
+                    }
+                    let failed = results.into_iter().filter_map(Result::err).any(|error| !send(Err(error)));
+                    if failed || !send(Ok(update(&mut engine, &mut sent, done))) {
                         return;
                     }
                 }
@@ -90,13 +100,12 @@ impl Host {
         self.updates.try_recv().ok()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "typing (W7) sends its edits through it"))]
     pub fn run(&self, job: impl FnOnce(&mut Engine) -> Result<(), String> + Send + 'static) {
         let _ = self.jobs.send(Box::new(job));
     }
 }
 
-fn update(engine: &mut Engine, sent: &mut HashSet<GlyphKey>) -> Update {
+fn update(engine: &mut Engine, sent: &mut HashSet<GlyphKey>, done: u64) -> Update {
     let layout = engine.layout().clone();
     let mut fresh: Vec<GlyphKey> = layout.pages().iter().flat_map(glyph_keys).filter(|key| sent.insert(*key)).collect();
     fresh.sort_unstable();
@@ -106,7 +115,7 @@ fn update(engine: &mut Engine, sent: &mut HashSet<GlyphKey>) -> Update {
             .filter_map(|key @ (font, glyph)| Some((key, store.outline_glyph(FontId::from_u32(font), u16::try_from(glyph).ok()?).ok()?)))
             .collect()
     });
-    Update { layout, outlines, depth: engine.depth(), change: engine.take_change() }
+    Update { layout, outlines, depth: engine.depth(), change: engine.take_change(), selection: engine.selection().cloned(), done }
 }
 
 fn glyph_keys(page: &DisplayPage) -> impl Iterator<Item = GlyphKey> + '_ {

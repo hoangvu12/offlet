@@ -13,7 +13,7 @@ use zgx::reactive::Signal;
 use zgx::scene::{CanvasView, Color, Rect};
 use zgx::theme::Themes;
 
-use super::engine::{Change, Layout};
+use super::engine::{Change, Engine, Layout, Selection};
 use super::host::{Host, Update};
 use super::paint::{Glyphs, Images, paint_page};
 use crate::app::App;
@@ -24,6 +24,7 @@ const GAP: f32 = 16.;
 const LINE: f32 = 48.;
 const BLINK: Duration = Duration::from_millis(530);
 const SELECTION: Color = Color(51, 144, 255, 80);
+const CLEAR: Color = Color(0, 0, 0, 0);
 
 #[derive(Clone, PartialEq)]
 struct Caret {
@@ -43,6 +44,13 @@ pub struct Pages {
     height: f32,
     caret: Option<Caret>,
     depth: usize,
+    sent: u64,
+    done: u64,
+    edited_at: u64,
+    selected_at: u64,
+    adopted: u64,
+    known: Option<Selection>,
+    deferred: Vec<(Key, Modifiers, f32)>,
 }
 
 impl Pages {
@@ -57,6 +65,13 @@ impl Pages {
             height: 0.,
             caret: None,
             depth: update.depth,
+            sent: 0,
+            done: 0,
+            edited_at: 0,
+            selected_at: 0,
+            adopted: 0,
+            known: update.selection.clone(),
+            deferred: Vec::new(),
         };
         pages.glyphs.add(update.outlines);
         pages.place_pages();
@@ -72,8 +87,70 @@ impl Pages {
         self.layout = update.layout;
         self.glyphs.add(update.outlines);
         self.depth = update.depth;
+        self.done = update.done;
+        if (self.selected_at..=self.edited_at).contains(&update.done) && update.done > self.adopted {
+            self.adopted = update.done;
+            if let Some((anchor, head)) = update.selection.clone() {
+                self.caret = Some(Caret { anchor, head, upstream: false, goal_x: None });
+            }
+            self.known = update.selection;
+        }
         self.place_pages();
         update.change
+    }
+
+    fn run(&mut self, job: impl FnOnce(&mut Engine) -> Result<(), String> + Send + 'static) -> u64 {
+        self.host.run(job);
+        self.sent += 1;
+        self.sent
+    }
+
+    fn select_now(&mut self) {
+        let Some(caret) = &self.caret else { return };
+        let selection = (caret.anchor.clone(), caret.head.clone());
+        self.known = Some(selection.clone());
+        self.selected_at = self.run(move |engine| {
+            engine.select(selection.0, selection.1);
+            Ok(())
+        });
+    }
+
+    pub fn edit(&mut self, job: impl FnOnce(&mut Engine) -> Result<(), String> + Send + 'static) {
+        let caught_up = self.done >= self.edited_at;
+        let moved = self.caret.as_ref().map(|caret| (caret.anchor.clone(), caret.head.clone())) != self.known;
+        if caught_up && moved {
+            self.select_now();
+        }
+        self.edited_at = self.run(job);
+    }
+
+    pub fn navigate(&mut self, key: &Key, modifiers: Modifiers, screen: f32) -> bool {
+        let navigation = matches!(
+            key,
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown
+        );
+        if navigation && self.done < self.edited_at {
+            self.deferred.push((key.clone(), modifiers, screen));
+            return true;
+        }
+        navigation && self.key(key, modifiers, screen)
+    }
+
+    pub fn replay(&mut self) -> bool {
+        if self.done < self.edited_at || self.deferred.is_empty() {
+            return false;
+        }
+        for (key, modifiers, screen) in std::mem::take(&mut self.deferred) {
+            self.key(&key, modifiers, screen);
+        }
+        true
+    }
+
+    pub fn select_all(&mut self) {
+        if let (Some(first), Some(last)) = (self.layout.first(), self.layout.last()) {
+            self.put(first, false, false, None);
+            self.put(last, true, false, None);
+        }
     }
 
     pub fn depth(&self) -> usize {
@@ -303,16 +380,90 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
             })
         };
 
-        let events = events(&app, &pages, &size, &moved, &node);
+        let proxy: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
+        let typed = cx.state(String::new());
+        let composing = cx.state(false);
+        let seen: Rc<RefCell<String>> = Rc::default();
+        let commit = {
+            let (app, pages, moved, typed, seen, proxy) = (app.clone(), pages.clone(), moved.clone(), typed.clone(), seen.clone(), proxy.clone());
+            cx.runtime().effect(move || {
+                let text = typed.get();
+                let old = seen.replace(text.clone());
+                if text == old {
+                    return;
+                }
+                let same = common_prefix(&old, &text);
+                let back = old[same..].encode_utf16().count() as u32;
+                let inserted = text[same..].to_owned();
+                pages.borrow_mut().edit(move |engine| engine.type_text(back, &inserted));
+                bump(&moved);
+                let (typed, seen, proxy) = (typed.clone(), seen.clone(), proxy.clone());
+                app.tasks.spawn(async move {
+                    if !composing_in(&proxy) && !typed.with_untracked(String::is_empty) {
+                        seen.replace(String::new());
+                        typed.set(String::new());
+                    }
+                });
+            })
+        };
+        cx.retain(commit);
+
+        let field = {
+            let handler = keys(&app, &pages, &size, &moved, &proxy);
+            let (app, pages, size, moved, composing) = (app.clone(), pages.clone(), size.clone(), moved.clone(), composing.clone());
+            let mounted = (proxy.clone(), composing.clone());
+            text_input("Document text", typed)
+                .absolute()
+                .px(0.)
+                .py(0.)
+                .border(0.)
+                .rounded(0.)
+                .focus(|style| style)
+                .font_family("Calibri")
+                .text_color(rgb(0))
+                .pointer_events(false)
+                .reactive_style(move || {
+                    moved.get();
+                    app.revision.get();
+                    let (zoom, scroll, (w, _)) = (app.zoom.get(), app.scroll.get(), size.get());
+                    let pages = pages.borrow();
+                    let shown = if composing.get() { rgb(0xFFFFFF) } else { CLEAR };
+                    match pages.caret.as_ref().and_then(|caret| pages.caret_rect(caret)) {
+                        Some(rect) => {
+                            let (x, y) = pages.origin(zoom, scroll, w);
+                            let height = rect.height * zoom;
+                            Styles::new().left(x + rect.x * zoom).top(y + rect.y * zoom).w(480.).h(height).text_size((height * 0.75).max(8.)).bg(shown)
+                        }
+                        None => Styles::new().left(0.).top(0.).w(480.).h(16.).text_size(12.).bg(shown),
+                    }
+                })
+                .on_mount(move |handle| {
+                    let (proxy, composing) = &mounted;
+                    if let Some(editor) = handle.editor() {
+                        editor.set_caret_style(Some(CLEAR), Some(0.));
+                        let (watched, composing) = (editor.clone(), composing.clone());
+                        editor.on_drawn(move || {
+                            let now = watched.editor.try_borrow().is_ok_and(|editor| editor.preedit().is_some());
+                            if composing.with_untracked(|was| *was != now) {
+                                composing.set(now);
+                            }
+                        });
+                    }
+                    handle.focus();
+                    proxy.replace(Some(handle));
+                })
+                .on_event(handler)
+        };
+
+        let events = events(&app, &pages, &size, &moved, &node, &proxy);
         div()
             .relative()
             .w_full()
             .h_full()
             .overflow_hidden()
-            .focusable(true)
+            .focus_on_press(false)
             .cursor(Cursor::Text)
             .on_mount(move |handle| {
-                handle.focus();
                 node.replace(Some(handle));
             })
             .on_event(events)
@@ -320,7 +471,96 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
             .child(sheets)
             .child(highlight)
             .child(caret)
+            .child(field)
     })
+}
+
+fn bump(moved: &Signal<u64>) {
+    moved.set(moved.with_untracked(|m| m.wrapping_add(1)));
+}
+
+fn composing_in(proxy: &Rc<RefCell<Option<NodeHandle>>>) -> bool {
+    proxy.borrow().as_ref().and_then(NodeHandle::editor).is_some_and(|editor| editor.editor.borrow().preedit().is_some())
+}
+
+fn common_prefix(a: &str, b: &str) -> usize {
+    a.char_indices().zip(b.chars()).find(|((_, x), y)| x != y).map_or(a.len().min(b.len()), |((at, _), _)| at)
+}
+
+pub fn reveal_caret(app: &App, pages: &Pages) {
+    reveal(app, pages, app.viewport.get());
+}
+
+fn keys(
+    app: &App,
+    pages: &Rc<RefCell<Pages>>,
+    size: &Signal<(f32, f32)>,
+    moved: &Signal<u64>,
+    proxy: &Rc<RefCell<Option<NodeHandle>>>,
+) -> impl FnMut(&mut EventContext) + 'static {
+    let (app, pages, size, moved, proxy) = (app.clone(), pages.clone(), size.clone(), moved.clone(), proxy.clone());
+    move |e: &mut EventContext| {
+        let InputEvent::KeyDown { key, modifiers, .. } = e.event.clone() else { return };
+        if composing_in(&proxy) {
+            return;
+        }
+        let view = size.with_untracked(|s| *s);
+        let screen = ((view.1 - LINE) / app.zoom.get()).max(LINE);
+        let (ctrl, shift) = (modifiers.control, modifiers.shift);
+        let character = match &key {
+            Key::Character(c) => c.to_lowercase(),
+            _ => String::new(),
+        };
+        let mut document = pages.borrow_mut();
+        let handled = match (&key, character.as_str()) {
+            (_, "z") if ctrl => {
+                document.edit(move |engine| engine.undo(shift).map(drop));
+                true
+            }
+            (_, "y") if ctrl => {
+                document.edit(|engine| engine.undo(true).map(drop));
+                true
+            }
+            (_, "a") if ctrl => {
+                document.select_all();
+                true
+            }
+            (_, "c" | "x" | "v") if ctrl => true,
+            (Key::Backspace, _) => {
+                document.edit(move |engine| engine.backspace(ctrl));
+                true
+            }
+            (Key::Delete, _) => {
+                document.edit(move |engine| engine.delete_forward(ctrl));
+                true
+            }
+            (Key::Enter, _) => {
+                if !shift {
+                    document.edit(Engine::enter);
+                }
+                true
+            }
+            (Key::Tab, _) if !ctrl => {
+                document.edit(|engine| engine.type_text(0, "\t"));
+                true
+            }
+            _ => {
+                let handled = document.navigate(&key, modifiers, screen);
+                if handled && matches!(key, Key::PageUp | Key::PageDown) {
+                    let step = if key == Key::PageUp { -screen } else { screen };
+                    scroll_by(&app, &document, view, 0., step * app.zoom.get());
+                }
+                handled
+            }
+        };
+        if handled {
+            reveal(&app, &document, view);
+            drop(document);
+            bump(&moved);
+            e.prevent_default();
+            e.stop_propagation();
+        }
+    }
 }
 
 fn page_view(app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize) -> View {
@@ -395,11 +635,11 @@ fn events(
     size: &Signal<(f32, f32)>,
     moved: &Signal<u64>,
     node: &Rc<RefCell<Option<NodeHandle>>>,
+    proxy: &Rc<RefCell<Option<NodeHandle>>>,
 ) -> impl FnMut(&mut EventContext) + 'static {
-    let (app, pages, size, moved, node) = (app.clone(), pages.clone(), size.clone(), moved.clone(), node.clone());
+    let (app, pages, size, moved, node, proxy) = (app.clone(), pages.clone(), size.clone(), moved.clone(), node.clone(), proxy.clone());
     let bounds = Rc::new(std::cell::Cell::new(Rect::new(0., 0., 0., 0.)));
     let mut dragging = false;
-    let bump = move |moved: &Signal<u64>| moved.set(moved.with_untracked(|m| m.wrapping_add(1)));
     let to_document = {
         let (app, pages, size, bounds) = (app.clone(), pages.clone(), size.clone(), bounds.clone());
         move |x: f32, y: f32| {
@@ -416,13 +656,16 @@ fn events(
         let view = size.with_untracked(|s| *s);
         match e.event.clone() {
             InputEvent::PointerDown { x, y, button: PointerButton::Primary } => {
-                e.focus();
+                if let Some(proxy) = proxy.borrow().as_ref() {
+                    proxy.focus();
+                }
                 e.capture_pointer();
                 let (dx, dy) = to_document(x, y);
                 let extend = e.pointer_modifiers().shift;
                 let mut pages = pages.borrow_mut();
                 if let Some(head) = pages.hit(dx, dy) {
                     pages.put(head, extend, false, None);
+                    pages.select_now();
                     drop(pages);
                     bump(&moved);
                 }
@@ -446,7 +689,9 @@ fn events(
                 }
             }
             InputEvent::PointerUp { .. } => {
-                dragging = false;
+                if std::mem::take(&mut dragging) {
+                    pages.borrow_mut().select_now();
+                }
                 e.release_pointer();
             }
             InputEvent::Scroll { delta_x, delta_y, .. } => {
@@ -460,20 +705,6 @@ fn events(
                 }
                 e.prevent_default();
                 e.stop_propagation();
-            }
-            InputEvent::KeyDown { key, modifiers, .. } => {
-                let screen = ((view.1 - LINE) / app.zoom.get()).max(LINE);
-                let handled = pages.borrow_mut().key(&key, modifiers, screen);
-                if handled {
-                    if matches!(key, Key::PageUp | Key::PageDown) {
-                        let step = if key == Key::PageUp { -screen } else { screen };
-                        scroll_by(&app, &pages.borrow(), view, 0., step * app.zoom.get());
-                    }
-                    reveal(&app, &pages.borrow(), view);
-                    bump(&moved);
-                    e.prevent_default();
-                    e.stop_propagation();
-                }
             }
             _ => {}
         }
