@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use super::formatting::{self, Attrs};
 use super::lists::{self, NumIds};
 use super::paragraph::{Item, StoryParagraph};
+use super::tables;
 use super::{Stories, js_number};
 
 pub fn same_content(
@@ -18,7 +19,8 @@ pub fn same_content(
     let reread = EditingDoc::new(3);
     docx_edit::seed_from_docx(&reread, saved)
         .map_err(|error| format!("the saved file does not open: {error}"))?;
-    let (mut want, got) = (Stories::read(edited)?, Stories::read(&reread)?);
+    let mut want = cells_by_position(Stories::read(edited)?)?;
+    let got = cells_by_position(Stories::read(&reread)?)?;
     lists::point_at_written_lists(&mut want, num_ids);
     let mut differences = Vec::new();
     let stories: std::collections::BTreeSet<&String> =
@@ -62,6 +64,15 @@ pub fn same_content(
             differences.join("\n")
         ))
     }
+}
+
+fn cells_by_position(mut stories: Stories) -> Result<Stories, String> {
+    let names = tables::positional_story_names(&stories)?;
+    stories.order = std::mem::take(&mut stories.order)
+        .into_iter()
+        .map(|(story, keys)| (names.get(&story).cloned().unwrap_or(story), keys))
+        .collect();
+    Ok(stories)
 }
 
 /// Paragraph values the editor derives once and does not refresh when the

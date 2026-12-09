@@ -798,6 +798,147 @@ fn section_margins_are_saved_beside_text_edits(body: Body) {
     assert!(text(&reopened(&saved), HEADING).starts_with("New "));
 }
 
+fn table_rows(saved: &[u8]) -> Vec<String> {
+    let document = part(saved, "word/document.xml")
+        .replace("<w:tr ", "<w:tr>")
+        .replace("<w:tc ", "<w:tc>");
+    document
+        .split("<w:tr>")
+        .skip(1)
+        .map(|row| {
+            row[..row.find("</w:tr>").unwrap()]
+                .split("<w:tc>")
+                .skip(1)
+                .map(|cell| {
+                    cell.split("<w:t")
+                        .skip(1)
+                        .filter_map(|rest| {
+                            let open = rest.find('>')?;
+                            if rest[..open].starts_with(|c: char| c.is_alphabetic()) {
+                                return None;
+                            }
+                            Some(&rest[open + 1..rest.find("</w:t>")?])
+                        })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
+}
+
+fn cell(row: u32, column: u32) -> docx_edit::CellLoc {
+    docx_edit::CellLoc::new("body", 0, row, column)
+}
+
+const TABLE_PARAGRAPHS: [&str; 4] = [CELL, "1000001A", "1000001B", "1000001C"];
+
+type TableEdit = (&'static str, fn(&EditingDoc), &'static [&'static str]);
+
+fn table_rows_and_columns_inserted_and_deleted_are_saved(body: Body) {
+    let cases: [TableEdit; 4] = [
+        (
+            "insert row",
+            |doc| {
+                doc.insert_row(&ctx(), &cell(0, 0), true).unwrap();
+            },
+            &["Cell A1|Cell B1", "|", "Cell A2|Cell B2"],
+        ),
+        (
+            "delete row",
+            |doc| {
+                doc.delete_row(&ctx(), &docx_edit::TableRange::cell(cell(0, 1)))
+                    .unwrap();
+            },
+            &["Cell A2|Cell B2"],
+        ),
+        (
+            "insert column",
+            |doc| {
+                doc.insert_column(&ctx(), &cell(0, 0), false).unwrap();
+            },
+            &["|Cell A1|Cell B1", "|Cell A2|Cell B2"],
+        ),
+        (
+            "delete column",
+            |doc| {
+                doc.delete_column(&ctx(), &docx_edit::TableRange::cell(cell(1, 1)))
+                    .unwrap();
+            },
+            &["Cell A1", "Cell A2"],
+        ),
+    ];
+    for (name, edit, rows) in cases {
+        let (original, doc) = opened(body);
+        edit(&doc);
+        let saved = save_keeping_rest(&original, &doc, &TABLE_PARAGRAPHS);
+        assert_eq!(table_rows(&saved), rows, "{name}");
+        let columns = rows[0].matches('|').count() + 1;
+        assert_eq!(
+            part(&saved, "word/document.xml")
+                .matches("<w:gridCol ")
+                .count(),
+            columns,
+            "{name}"
+        );
+        assert_eq!(text(&reopened(&saved), PLAIN), PLAIN_TEXT, "{name}");
+    }
+}
+
+fn a_new_table_and_a_deleted_table_are_saved(body: Body) {
+    let (original, doc) = opened(body);
+    doc.delete_table(&ctx(), &docx_edit::TableLocator::new("body", 0))
+        .unwrap();
+    doc.insert_table(&ctx(), at(&doc, "body", RUNS, 0), 1, 3)
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &TABLE_PARAGRAPHS);
+    assert_eq!(table_rows(&saved), ["||"]);
+    let document = part(&saved, "word/document.xml");
+    let table = document.find("<w:tbl>").unwrap();
+    let runs = document.find(&format!(r#"w14:paraId="{RUNS}""#)).unwrap();
+    let heading = document
+        .find(&format!(r#"w14:paraId="{HEADING}""#))
+        .unwrap();
+    assert!(heading < table && table < runs, "{document}");
+    assert_eq!(text(&reopened(&saved), RUNS), "Alpha bold and italic end.");
+}
+
+fn text_typed_beside_a_new_column_is_saved(body: Body) {
+    let (original, doc) = opened(body);
+    doc.insert_column(&ctx(), &cell(0, 0), true).unwrap();
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body", HEADING, 0),
+        "New ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = super::save(&doc, &original).unwrap();
+    assert_eq!(
+        table_rows(&saved.bytes),
+        ["Cell A1||Cell B1", "Cell A2||Cell B2"]
+    );
+    assert!(text(&reopened(&saved.bytes), HEADING).starts_with("New "));
+}
+
+fn cell_text_typed_beside_a_new_table_is_saved(body: Body) {
+    let (original, doc) = opened(body);
+    doc.insert_table(&ctx(), at(&doc, "body", RUNS, 0), 1, 1)
+        .unwrap();
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body:t0:r0c0", CELL, 0),
+        "New ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[CELL]);
+    assert_eq!(
+        table_rows(&saved),
+        ["", "New Cell A1|Cell B1", "Cell A2|Cell B2"]
+    );
+}
+
 macro_rules! on_both_bodies {
     ($($name:ident,)*) => {
         mod spliced_body {
@@ -1242,6 +1383,10 @@ fn a_paragraph_moved_from_a_new_list_to_a_source_list_saves_on_the_source_list(b
 }
 
 on_both_bodies! {
+    text_typed_beside_a_new_column_is_saved,
+    cell_text_typed_beside_a_new_table_is_saved,
+    table_rows_and_columns_inserted_and_deleted_are_saved,
+    a_new_table_and_a_deleted_table_are_saved,
     a_section_break_ends_a_section_at_its_paragraph,
     section_margins_are_saved_beside_text_edits,
     final_section_margins_alone_are_saved,
