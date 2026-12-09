@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
 use docx_edit::{
     DocUndoManager, EditCtx, EditingDoc, EngineSession, FormatPolicy, GeometryRead, Loc,
-    SegmentContent, StoryRange,
+    MergeDirection, SegmentContent, StoryRange,
 };
 use docx_layout::display_list::{DisplayList, DisplayPage, GlyphRunPrimitive, Primitive};
 use docx_layout::hit::{self, CaretRect, HitRegion, RangeRect, VerticalDirection};
@@ -30,7 +30,10 @@ pub struct Engine {
     edits: Vec<Edit>,
     history: DocUndoManager,
     change: Option<Change>,
+    selection: Option<Selection>,
 }
+
+pub type Selection = (Loc, Loc);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
@@ -45,6 +48,7 @@ enum Edit {
 
 struct Patch {
     para: String,
+    key: String,
     page: usize,
     fragment: usize,
     block: Value,
@@ -135,6 +139,7 @@ impl Engine {
         engine.build_display_list_frame(&extras.to_string(), 0)?;
         let layout = snapshot(&engine)?;
         let history = engine.doc().undo_manager();
+        let selection = layout.first().map(|at| (at.clone(), at));
         Ok(Self {
             engine,
             measurement,
@@ -145,6 +150,7 @@ impl Engine {
             edits: Vec::new(),
             history,
             change: None,
+            selection,
         })
     }
 
@@ -248,8 +254,121 @@ impl Engine {
         }
         self.history.add_undo_barrier();
         self.change = Some(Change::Stepped);
+        let before = self.layout.outline.clone();
         self.relayout()?;
+        if let Some(at) = changed_at(&before, &self.layout.outline) {
+            self.put(at);
+        }
         Ok(true)
+    }
+
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
+    pub fn select(&mut self, anchor: Loc, head: Loc) {
+        self.selection = Some((anchor, head));
+    }
+
+    pub fn type_text(&mut self, back: u32, text: &str) -> Result<(), String> {
+        let mut at = self.take_selection()?;
+        if back > 0 {
+            let from = Loc {
+                offset: at.offset.saturating_sub(back),
+                ..at.clone()
+            };
+            self.delete(&from, &at)?;
+            at = from;
+        }
+        if !text.is_empty() {
+            self.insert(&at, text)?;
+            at.offset += text.encode_utf16().count() as u32;
+        }
+        self.put(at);
+        Ok(())
+    }
+
+    pub fn backspace(&mut self, word: bool) -> Result<(), String> {
+        let (anchor, head) = self.selection.clone().ok_or("there is no caret")?;
+        if anchor != head || head.offset > 0 {
+            let from = match anchor == head {
+                true => self.layout.step(&head, false, word).ok_or("no such position")?,
+                false => anchor,
+            };
+            self.select(from, head);
+            return self.type_text(0, "");
+        }
+        self.merge(&head.para, MergeDirection::Backward)
+    }
+
+    pub fn delete_forward(&mut self, word: bool) -> Result<(), String> {
+        let (anchor, head) = self.selection.clone().ok_or("there is no caret")?;
+        if anchor != head || !self.layout.is_paragraph_end(&head) {
+            let to = match anchor == head {
+                true => self.layout.step(&head, true, word).ok_or("no such position")?,
+                false => anchor,
+            };
+            self.select(head, to);
+            return self.type_text(0, "");
+        }
+        self.merge(&head.para, MergeDirection::Forward)?;
+        self.put(head);
+        Ok(())
+    }
+
+    pub fn enter(&mut self) -> Result<(), String> {
+        let at = self.take_selection()?;
+        self.flush()?;
+        self.history.add_undo_barrier();
+        let doc = self.engine.doc();
+        let position = doc.locate(&at).map_err(|e| e.to_string())?;
+        let split = doc
+            .split_paragraph(&EditCtx::local("", ""), position, None)
+            .map_err(|e| e.to_string())?;
+        self.change = Some(Change::Edited);
+        self.relayout()?;
+        self.put(Loc {
+            story: at.story,
+            para: split.second_para_id,
+            offset: 0,
+        });
+        Ok(())
+    }
+
+    fn merge(&mut self, para: &str, direction: MergeDirection) -> Result<(), String> {
+        self.flush()?;
+        self.history.add_undo_barrier();
+        let Ok(receipt) = self
+            .engine
+            .doc()
+            .merge_paragraphs(&EditCtx::local("", ""), para, direction)
+        else {
+            return Ok(());
+        };
+        self.change = Some(Change::Edited);
+        self.relayout()?;
+        if let Some(range) = receipt.range {
+            self.put(range.start);
+        }
+        Ok(())
+    }
+
+    fn take_selection(&mut self) -> Result<Loc, String> {
+        let (anchor, head) = self.selection.clone().ok_or("there is no caret")?;
+        if anchor == head {
+            return Ok(head);
+        }
+        let (from, to) = match self.layout.order(&anchor, &head).is_le() {
+            true => (anchor, head),
+            false => (head, anchor),
+        };
+        self.delete(&from, &to)?;
+        self.put(from.clone());
+        Ok(from)
+    }
+
+    fn put(&mut self, at: Loc) {
+        self.selection = Some((at.clone(), at));
     }
 
     pub fn depth(&self) -> usize {
@@ -335,6 +454,7 @@ impl Engine {
         let lines_height = extent.lines.iter().map(|line| line.line_height).sum();
         Some(Patch {
             para: para.to_owned(),
+            key: key.clone(),
             page,
             fragment,
             block: serde_json::from_str(entry.block.get()).ok()?,
@@ -429,12 +549,15 @@ impl Engine {
             .ok_or("the build has no page")?
             .primitives;
 
-        let para = patch.para.as_str();
+        let ours = |primitive: &Primitive| {
+            para_id(primitive) == Some(patch.para.as_str())
+                || attrs(primitive).block_key.as_deref() == Some(patch.key.as_str())
+        };
         let shown = &mut self.layout.list.pages[patch.page];
         let body = shown.watermark_primitive_count.unwrap_or(0);
         let first = shown.primitives[body..]
             .iter()
-            .position(|primitive| para_id(primitive) == Some(para))
+            .position(|primitive| ours(primitive))
             .ok_or("the edited paragraph is not on its page")?
             + body;
         let end = if reflow {
@@ -443,7 +566,7 @@ impl Engine {
             first
                 + shown.primitives[first..]
                     .iter()
-                    .take_while(|primitive| para_id(primitive) == Some(para))
+                    .take_while(|primitive| ours(primitive))
                     .count()
         };
         shift_primitives(&mut shown.primitives[end..], step);
@@ -484,6 +607,27 @@ fn snapshot(engine: &EngineSession) -> Result<Layout, String> {
     })
 }
 
+fn changed_at(before: &Outline, after: &Outline) -> Option<Loc> {
+    let index = before
+        .0
+        .iter()
+        .zip(&after.0)
+        .position(|(old, new)| old.para != new.para || old.text != new.text)
+        .unwrap_or(before.0.len().min(after.0.len()));
+    let paragraph = after.0.get(index).or_else(|| after.0.last())?;
+    let old = before.0.get(index).map_or(&[][..], |old| &old.text[..]);
+    let same = old
+        .iter()
+        .zip(&paragraph.text)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let grown = match before.0.len() == after.0.len() {
+        true => paragraph.text.len().saturating_sub(old.len()),
+        false => 0,
+    };
+    Some(paragraph.loc((same + grown).min(paragraph.text.len()) as u64))
+}
+
 fn mirror(engine: &EngineSession) -> Result<Mirror, String> {
     let kernel: Kernel =
         serde_json::from_str(&engine.retained_kernel_inputs_json()?).map_err(|e| e.to_string())?;
@@ -495,9 +639,7 @@ fn mirror(engine: &EngineSession) -> Result<Mirror, String> {
         };
         let Some(id) = block.id else { continue };
         let key = block_key(&id);
-        if let Some(para) = block.para_id {
-            paragraph_blocks.insert(para, key.clone());
-        }
+        paragraph_blocks.insert(block.para_id.unwrap_or_else(|| key.clone()), key.clone());
         blocks.entry(key).or_insert(index);
     }
     let mut layout: Value =
@@ -1238,6 +1380,19 @@ mod tests {
     }
 
     #[test]
+    fn typing_in_a_file_without_paragraph_ids_waits_for_the_flush_and_matches_it() {
+        let mut engine = Engine::open(&docx_with_ids(&[vec![sentence(0, 40), sentence(1, 25)]], false)).unwrap();
+        let second = engine.layout().outline.0[1].loc(4);
+
+        type_text(&mut engine, &second, "abc");
+
+        assert!(engine.has_pending());
+        let patched = pages(&engine);
+        engine.flush().unwrap();
+        assert!(patched == pages(&engine), "the patched pages differ from the full relayout");
+    }
+
+    #[test]
     fn typing_across_a_page_break_flows_onto_the_next_page() {
         let paragraphs: Vec<String> = (0..60).map(|seed| sentence(seed, 18)).collect();
         let mut engine = Engine::open(&docx(&[paragraphs.clone()])).unwrap();
@@ -1296,6 +1451,56 @@ mod tests {
         assert!(engine.undo(true).unwrap());
         assert_eq!(shown(&engine), ("First typed".to_owned(), "Second".to_owned()));
         assert_eq!(engine.depth(), 1);
+    }
+
+    fn paragraphs(engine: &mut Engine) -> Vec<String> {
+        engine.flush().unwrap();
+        engine.layout().outline.0.iter().map(|paragraph| String::from_utf16_lossy(&paragraph.text)).collect()
+    }
+
+    fn caret(engine: &Engine) -> Loc {
+        let (anchor, head) = engine.selection().unwrap().clone();
+        assert_eq!(anchor, head);
+        head
+    }
+
+    #[test]
+    fn typing_keys_edit_at_the_caret_and_across_paragraphs() {
+        let mut engine = Engine::open(&docx(&[vec!["Hello world".to_owned(), "Second".to_owned()]])).unwrap();
+
+        engine.select(at(1, 11), at(1, 6));
+        engine.type_text(0, "Vie").unwrap();
+        engine.type_text(1, "ê").unwrap();
+        assert_eq!(paragraphs(&mut engine), ["Hello Viê", "Second"]);
+        assert_eq!(caret(&engine), at(1, 9));
+
+        engine.select(at(1, 5), at(1, 5));
+        engine.enter().unwrap();
+        assert_eq!(paragraphs(&mut engine), ["Hello", " Viê", "Second"]);
+        let second = caret(&engine);
+        assert_eq!((second.offset, second.para == para(1)), (0, false));
+        engine.type_text(0, ",").unwrap();
+        assert_eq!(paragraphs(&mut engine), ["Hello", ", Viê", "Second"]);
+
+        engine.select(Loc { offset: 0, ..second.clone() }, Loc { offset: 0, ..second });
+        engine.backspace(false).unwrap();
+        assert_eq!(paragraphs(&mut engine), ["Hello, Viê", "Second"]);
+        assert_eq!(caret(&engine), at(1, 5));
+
+        engine.delete_forward(false).unwrap();
+        engine.backspace(false).unwrap();
+        assert_eq!(paragraphs(&mut engine), ["Hell Viê", "Second"]);
+
+        engine.select(at(1, 4), at(2, 3));
+        engine.type_text(0, "X").unwrap();
+        assert_eq!(paragraphs(&mut engine), ["HellXond"]);
+        assert_eq!(caret(&engine), at(1, 5));
+
+        while engine.undo(false).unwrap() {}
+        assert_eq!(paragraphs(&mut engine), ["Hello world", "Second"]);
+        assert_eq!(engine.depth(), 0);
+        let back = caret(&engine);
+        assert!(engine.layout().caret(&back).is_some(), "{back:?}");
     }
 
     #[test]
