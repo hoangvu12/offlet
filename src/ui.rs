@@ -22,6 +22,8 @@ use crate::xlsx::sheets::sheet_tabs;
 use crate::xlsx::toolbar::toolbar;
 
 const CAPTION_BUTTONS: f32 = 138.;
+const DOT_SIZE: f32 = 7.;
+const DOT_GAP: f32 = 6.;
 
 fn ghost(label: &str, glyph: Icon, tone: TokenId) -> View {
     button()
@@ -92,7 +94,7 @@ fn title_bar(app: &App) -> View {
     };
     let dot = {
         let dirty = app.dirty.clone();
-        div().w(7.).h(7.).rounded(4.).bg(theme::unsaved()).reactive_style(move || {
+        div().w(DOT_SIZE).h(DOT_SIZE).rounded(DOT_SIZE / 2.).bg(theme::unsaved()).reactive_style(move || {
             if dirty.get() { Styles::new().visible() } else { Styles::new().invisible() }
         })
     };
@@ -120,29 +122,42 @@ fn title_bar(app: &App) -> View {
                 .h(40.)
                 .bg(theme::chrome())
                 .items_center()
-                .pl(7.)
-                .pr(CAPTION_BUTTONS)
-                .gap(4.)
                 .window_drag()
-                .child(home)
-                .child(open_menu(app))
-                .child(div().child_when(save_visible, move |_, _| {
-                    let app = app_for_save.clone();
-                    ghost("Save", Icon::Save, theme::ink()).on_click(move || app.save())
-                }))
-                .child(div().child_when(present_visible, move |_, _| {
-                    let app = app_for_present.clone();
-                    ghost("Present", Icon::Presentation, theme::ink()).on_click(move || app.present(0)).tooltip("Present from the first slide (F5)")
-                }))
-                .child(div().child_when(find_visible, move |_, _| {
-                    let app = app_for_find.clone();
-                    ghost("Find", Icon::Search, theme::ink()).on_click(move || app.pdf.open_find())
-                }))
-                .child(row().grow().min_w(0.).justify_center().items_center().gap(6.).child(title).child(dot))
-                .child(div().child_when(update_ready, move |version, _| {
-                    let app = app_for_update.clone();
-                    ghost("Restart to update", Icon::Restart, theme::accent()).on_click(move || app.restart()).tooltip(format!("Offlet {version} is ready"))
-                })),
+                .child(
+                    row()
+                        .grow()
+                        .flex_basis(0.)
+                        .items_center()
+                        .pl(7.)
+                        .gap(4.)
+                        .child(home)
+                        .child(open_menu(app))
+                        .child(div().child_when(save_visible, move |_, _| {
+                            let app = app_for_save.clone();
+                            ghost("Save", Icon::Save, theme::ink()).on_click(move || app.save())
+                        }))
+                        .child(div().child_when(present_visible, move |_, _| {
+                            let app = app_for_present.clone();
+                            ghost("Present", Icon::Presentation, theme::ink()).on_click(move || app.present(0)).tooltip("Present from the first slide (F5)")
+                        }))
+                        .child(div().child_when(find_visible, move |_, _| {
+                            let app = app_for_find.clone();
+                            ghost("Find", Icon::Search, theme::ink()).on_click(move || app.pdf.open_find())
+                        })),
+                )
+                .child(row().min_w(0.).items_center().gap(DOT_GAP).pl(DOT_GAP + DOT_SIZE).child(title).child(dot))
+                .child(
+                    row()
+                        .grow()
+                        .flex_basis(0.)
+                        .items_center()
+                        .justify_end()
+                        .pr(CAPTION_BUTTONS)
+                        .child(div().child_when(update_ready, move |version, _| {
+                            let app = app_for_update.clone();
+                            ghost("Restart to update", Icon::Restart, theme::accent()).on_click(move || app.restart()).tooltip(format!("Offlet {version} is ready"))
+                        })),
+                ),
         )
         .child(div().w_full().h(1.).bg(theme::hairline()))
 }
