@@ -6007,8 +6007,7 @@ dependencies = [
 [[package]]
 name = "zgx"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95f74be107ddb3d2a526344ac2566e876a415643e261cb096842f30e4d93fedc"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "foldhash 0.2.0",
  "icu_collections",
@@ -6033,8 +6032,7 @@ dependencies = [
 [[package]]
 name = "zgx-arboard"
 version = "3.6.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26830e4be386962a812a6be1e4d12356c59c761d17e04ff9644d97eab4e91cb9"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "clipboard-win",
  "image",
@@ -6053,8 +6051,7 @@ dependencies = [
 [[package]]
 name = "zgx-cosmic-text"
 version = "0.19.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "caf9bf7bc63e333c5335d7a1fe331f79c43a3326537bd50ad3d5f432f7a03797"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb 0.23.0",
@@ -6078,8 +6075,7 @@ dependencies = [
 [[package]]
 name = "zgx-desktop"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e12f6465a4131ae3c340774088c598d948c8e62204e4122bb062f1adb992bdde"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -6126,8 +6122,7 @@ dependencies = [
 [[package]]
 name = "zgx-gpu"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "511d39865ac0d4da9d98e2fa6179038861e60bb44f1bf7b228a84ef415ff0f79"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "ash",
  "block2 0.6.2",
@@ -6167,8 +6162,7 @@ dependencies = [
 [[package]]
 name = "zgx-harfrust"
 version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd8dd373ff888a391b1ce36b571a78c4c3c31508796c799152be77f58383d01b"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -6180,8 +6174,7 @@ dependencies = [
 [[package]]
 name = "zgx-swash"
 version = "0.2.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28b0375623b47b864d00fc16e236096ffba95b17140fde5355b6637dbfb6be04"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "skrifa 0.44.0",
  "yazi",
@@ -6191,8 +6184,7 @@ dependencies = [
 [[package]]
 name = "zgx-taffy"
 version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9649f56c9dd8878e893d4233788f4cc0f6eb326befb044683fdfd6f7bcd7bf5"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "arrayvec",
  "grid",
@@ -6203,8 +6195,7 @@ dependencies = [
 [[package]]
 name = "zgx-text"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b157401b182ffc92af411884ac6a6be408ce87c940b319f89589d6d19e658281"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "fontconfig-parser",
  "rustc-hash 2.1.4",
@@ -6217,8 +6208,7 @@ dependencies = [
 [[package]]
 name = "zgx-zune-jpeg"
 version = "0.5.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b23574af5ed17b1bac6c43a26db1e4c192416b90dc9b71285b266ab20519e71d"
+source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
 dependencies = [
  "zune-core",
 ]
