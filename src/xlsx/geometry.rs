@@ -19,10 +19,10 @@ pub fn rows(grid: &GridMeta) -> impl Iterator<Item = Track> + '_ {
 }
 
 fn tracks<'a>(start: u32, indices: Option<&'a [u32]>, offsets: &'a [f32], sizes: &'a [f32]) -> impl Iterator<Item = Track> + 'a {
-    let count = if sizes.is_empty() { offsets.len().saturating_sub(1) } else { sizes.len().min(offsets.len()) };
+    let count = offsets.len().saturating_sub(1).min(if sizes.is_empty() { usize::MAX } else { sizes.len() });
     (0..count).map(move |i| {
         let size = sizes.get(i).copied().unwrap_or_else(|| offsets[i + 1] - offsets[i]);
-        Track { index: indices.map_or(start + i as u32, |v| v[i]), start: offsets[i], size }
+        Track { index: indices.map_or(start + i as u32, |v| v[i]), start: offsets[i + 1] - size, size }
     })
 }
 
