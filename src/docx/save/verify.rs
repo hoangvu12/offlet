@@ -5,14 +5,21 @@ use docx_parse::comments::Comment;
 use serde_json::{Map, Value};
 
 use super::formatting::{self, Attrs};
+use super::lists::{self, NumIds};
 use super::paragraph::{Item, StoryParagraph};
 use super::{Stories, js_number};
 
-pub fn same_content(edited: &EditingDoc, baseline: &Stories, saved: &[u8]) -> Result<(), String> {
+pub fn same_content(
+    edited: &EditingDoc,
+    baseline: &Stories,
+    saved: &[u8],
+    num_ids: &NumIds,
+) -> Result<(), String> {
     let reread = EditingDoc::new(3);
     docx_edit::seed_from_docx(&reread, saved)
         .map_err(|error| format!("the saved file does not open: {error}"))?;
-    let (want, got) = (Stories::read(edited)?, Stories::read(&reread)?);
+    let (mut want, got) = (Stories::read(edited)?, Stories::read(&reread)?);
+    lists::point_at_written_lists(&mut want, num_ids);
     let mut differences = Vec::new();
     let stories: std::collections::BTreeSet<&String> =
         want.order.keys().chain(got.order.keys()).collect();

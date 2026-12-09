@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use paragraph::{CommentMark, CommentMarkKind, Ids, Rebuild, StoryParagraph};
 
 mod formatting;
+mod lists;
 mod paragraph;
 mod verify;
 
@@ -37,8 +38,8 @@ pub struct Saved {
 pub fn save(doc: &EditingDoc, original: &[u8]) -> Result<Saved, String> {
     let baseline = EditingDoc::new(2);
     docx_edit::seed_from_docx(&baseline, original)?;
-    let (bytes, report, comments) = write(doc, &baseline, original)?;
-    verify::same_content(doc, &Stories::read(&baseline)?, &bytes)?;
+    let (bytes, report, comments, num_ids) = write(doc, &baseline, original)?;
+    verify::same_content(doc, &Stories::read(&baseline)?, &bytes, &num_ids)?;
     verify::same_comments(&comments, &bytes)?;
     Ok(Saved {
         bytes,
@@ -63,8 +64,8 @@ fn write(
     doc: &EditingDoc,
     baseline: &EditingDoc,
     original: &[u8],
-) -> Result<(Vec<u8>, S13SaveReport, Vec<Comment>), String> {
-    let parts = unzip(original)?;
+) -> Result<(Vec<u8>, S13SaveReport, Vec<Comment>, lists::NumIds), String> {
+    let mut parts = unzip(original)?;
     let package = parse(original)?;
     let document_path = docx_parse::relationships::office_document_path(
         &parts,
@@ -75,11 +76,11 @@ fn write(
         package,
         document_path,
     };
-    let request = model.request(doc, baseline, &parts, original)?;
+    let (request, num_ids) = model.request(doc, baseline, &mut parts, original)?;
     let comments = model.package.document.comments.unwrap_or_default();
     let (bytes, report) = write_docx_s13_parts_with_report(request, &parts, Some(original))
         .map_err(|error| error.to_string())?;
-    Ok((bytes, report, comments))
+    Ok((bytes, report, comments, num_ids))
 }
 
 fn parse(bytes: &[u8]) -> Result<S9PackageWire, String> {
@@ -301,11 +302,14 @@ impl Model {
         &mut self,
         doc: &EditingDoc,
         baseline: &EditingDoc,
-        parts: &[(String, Vec<u8>)],
+        parts: &mut Vec<(String, Vec<u8>)>,
         original: &[u8],
-    ) -> Result<S13SaveRequest, String> {
+    ) -> Result<(S13SaveRequest, lists::NumIds), String> {
         let mut plan = doc.paragraph_save_plan();
-        let edited = Stories::read(doc)?;
+        let num_ids =
+            lists::write_created_lists(doc, parts, &self.document_path, &self.package.numbering)?;
+        let mut edited = Stories::read(doc)?;
+        lists::point_at_written_lists(&mut edited, &num_ids);
         let before = Stories::read(baseline)?;
         let baseline_keys: HashMap<SourceParagraph, String> = sources(baseline)
             .into_iter()
@@ -465,7 +469,7 @@ impl Model {
         if let Some(body) = body.as_object_mut() {
             body.remove("sections");
         }
-        Ok(S13SaveRequest {
+        let request = S13SaveRequest {
             determinism: SerializerDeterminism {
                 seed: format!("{:x}", Sha256::digest(original)),
                 now: now_iso(),
@@ -486,7 +490,8 @@ impl Model {
             },
             selective: None,
             paragraph_ids: Some(paragraph_ids(plan, comments.removed)),
-        })
+        };
+        Ok((request, num_ids))
     }
 
     fn comments(&self, doc: &EditingDoc, baseline: &EditingDoc) -> Result<Comments, String> {
