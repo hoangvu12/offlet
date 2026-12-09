@@ -939,6 +939,31 @@ fn cell_text_typed_beside_a_new_table_is_saved(body: Body) {
     );
 }
 
+fn page_and_column_breaks_before_paragraphs_are_saved(body: Body) {
+    let (original, doc) = opened(body);
+    let page = r#"<w:br w:type="page"/>"#;
+    let column = r#"<w:br w:type="column"/>"#;
+    let edits = [
+        (HEADING, "pageBreak", page, "Heading one"),
+        (RUNS, "columnBreak", column, "bold"),
+    ];
+    for (para, kind, _, _) in edits {
+        doc.insert_embed(&ctx(), at(&doc, "body", para, 0), kind, Vec::new())
+            .unwrap();
+    }
+    let saved = save_keeping_rest(&original, &doc, &[HEADING, RUNS]);
+    let document = part(&saved, "word/document.xml");
+    for (para, _, element, text) in edits {
+        let start = document.find(&format!(r#"w14:paraId="{para}""#)).unwrap();
+        let paragraph = &document[start..start + document[start..].find("</w:p>").unwrap()];
+        assert!(
+            paragraph.find(element).unwrap() < paragraph.find(text).unwrap(),
+            "{paragraph}"
+        );
+        assert_eq!(document.matches(element).count(), 1, "{document}");
+    }
+}
+
 macro_rules! on_both_bodies {
     ($($name:ident,)*) => {
         mod spliced_body {
@@ -1383,6 +1408,7 @@ fn a_paragraph_moved_from_a_new_list_to_a_source_list_saves_on_the_source_list(b
 }
 
 on_both_bodies! {
+    page_and_column_breaks_before_paragraphs_are_saved,
     text_typed_beside_a_new_column_is_saved,
     cell_text_typed_beside_a_new_table_is_saved,
     table_rows_and_columns_inserted_and_deleted_are_saved,
