@@ -160,7 +160,7 @@ impl Blocks {
             }
             Edit::Insert { at, kind, depth, spans } => self.insert(at, &kind, depth, &spans, log),
             Edit::Remove { at } => self.remove(at, log),
-            Edit::Retype { at, kind, depth } => self.retype(at, &kind, depth, log),
+            Edit::Retype { at, kind, depth } => self.keeping_children(at, at + 1, log, |model, log| model.retype(at, &kind, depth, log)),
         }
     }
 
@@ -331,6 +331,44 @@ impl Blocks {
     }
 
     fn remove(&mut self, at: usize, log: &mut Log) {
+        self.keeping_children(at, at, log, |model, log| model.drop_block(at, log));
+    }
+
+    fn keeping_children(&mut self, at: usize, first: usize, log: &mut Log, edit: impl Fn(&mut Self, &mut Log)) {
+        let depth = self.blocks[at].depth;
+        let end = at + 1 + self.blocks[at + 1..].iter().take_while(|block| block.depth > depth).count();
+        let children = self.outline(at + 1..end);
+        let empties = self.empties.clone();
+        let mut trial = Log::new();
+        edit(self, &mut trial);
+        if self.outline(first..first + children.len()) == children {
+            log.extend(trial);
+            return;
+        }
+        for splice in trial.iter().rev() {
+            self.text.replace_range(splice.at..splice.at + splice.new.len(), &splice.old);
+        }
+        self.empties = empties;
+        self.reparse();
+        for block in (at + 1..end).rev() {
+            self.drop_block(block, log);
+        }
+        edit(self, log);
+        for (i, (kind, depth, spans)) in children.into_iter().enumerate() {
+            let place = first + i;
+            let deepest = place.checked_sub(1).map_or(0, |above| {
+                let above = &self.blocks[above];
+                above.depth + u8::from(is_item(&above.kind) || above.kind == Kind::Quote)
+            });
+            self.insert(place, &kind, depth.min(deepest), &spans, log);
+        }
+    }
+
+    fn outline(&self, range: Range<usize>) -> Vec<(Kind, u8, Vec<Span>)> {
+        range.filter(|at| *at < self.blocks.len()).map(|at| (self.blocks[at].kind.clone(), self.blocks[at].depth, self.spans(at))).collect()
+    }
+
+    fn drop_block(&mut self, at: usize, log: &mut Log) {
         let empty = self.is_empty(at);
         if empty {
             self.empties.retain(|empty| empty.at != at);

@@ -298,6 +298,11 @@ impl Note {
                     }
                 }
             }
+            (Class::Inline, kind) if is_item(kind) && self.shown.get(at + 1).is_some_and(|next| next.depth > shown.depth) && at > 0 && class(&self.shown[at - 1].kind) == Class::Inline => {
+                let joined = self.shown[at - 1].text.len();
+                self.apply(vec![Edit::Merge { at }]);
+                return Some(self.at(at - 1, joined));
+            }
             (Class::Inline, _) => Edit::Retype { at, kind: Kind::Paragraph, depth: if is_item(&shown.kind) { shown.depth } else { 0 } },
             (Class::Code, _) if shown.text.is_empty() => Edit::Retype { at, kind: Kind::Paragraph, depth: shown.depth },
             (Class::Code, _) => return Some(self.at(at, 0)),
@@ -347,7 +352,13 @@ impl Note {
         if depth == shown.depth {
             return self.at(at, within);
         }
-        let kind = shown.kind.clone();
+        let kind = match shown.kind {
+            Kind::Numbered(_) => {
+                let sibling = self.shown[..at].iter().rev().find(|before| before.depth <= depth);
+                Kind::Numbered(sibling.filter(|sibling| sibling.depth == depth && matches!(sibling.kind, Kind::Numbered(_))).map_or(1, |sibling| sibling.ordinal + 1))
+            }
+            ref kind => kind.clone(),
+        };
         self.apply(vec![Edit::Retype { at, kind, depth }]);
         self.at(at, within)
     }
@@ -575,7 +586,12 @@ impl Note {
         shown.text = text_of(&shown.kind, &spans);
         shown.spans = spans;
         shown.tokens = tokens(&shown.kind, &shown.text);
+        let recoloured = class(&shown.kind) == Class::Code;
         self.reindex();
+        if recoloured {
+            let lines = self.first_line(at)..self.first_line(at + 1);
+            self.restyled = hull(std::mem::replace(&mut self.restyled, 0..0), lines);
+        }
     }
 
     fn apply(&mut self, edits: Vec<Edit>) {
@@ -676,7 +692,7 @@ fn plain_spans(text: &str) -> Vec<Span> {
     if text.is_empty() { Vec::new() } else { vec![Span { text: text.to_string(), style: Style::default(), link: None }] }
 }
 
-fn cell(text: &str) -> Vec<Run> {
+pub fn cell(text: &str) -> Vec<Run> {
     if text.is_empty() { Vec::new() } else { vec![Run { text: text.to_string(), source: 0..0, style: Style::default(), link: None }] }
 }
 
@@ -936,6 +952,54 @@ mod tests {
         note.choose(1, 0..6, Choice::Table);
         assert_eq!(note.markdown(), "Intro\n\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n");
         assert_eq!(note.display(), "Intro\n\n");
+    }
+
+    fn outline(markdown: &str) -> Vec<(Kind, u8, String)> {
+        Note::new(markdown.into()).blocks().iter().map(|shown| (shown.kind.clone(), shown.depth, shown.text.clone())).collect()
+    }
+
+    #[test]
+    fn indenting_a_numbered_item_starts_a_list_nested_under_the_one_before() {
+        let mut note = Note::new("1. x\n2. y\n3. z\n".into());
+        note.indent(note.offset(1, 0), false);
+        assert_eq!(note.markdown(), "1. x\n   1. y\n3. z\n");
+        assert_eq!(outline(note.markdown()), [(Kind::Numbered(1), 0, "x".into()), (Kind::Numbered(1), 1, "y".into()), (Kind::Numbered(2), 0, "z".into())]);
+        assert_eq!(note.blocks().iter().map(|shown| shown.ordinal).collect::<Vec<_>>(), [1, 1, 2]);
+        let start = note.offset(1, 0);
+        note.indent(start, true);
+        assert_eq!(note.markdown(), "1. x\n2. y\n3. z\n");
+    }
+
+    #[test]
+    fn typing_in_a_code_block_restyles_every_line_of_it() {
+        let mut note = Note::new("Intro\n\n```rust\nlet a = 1;\nlet b = 2;\n```\n\nEnd\n".into());
+        let start = note.offset(1, 0);
+        typing(&mut note, start, "/*");
+        assert_eq!(note.take_restyled(), 1..3);
+    }
+
+    #[test]
+    fn removing_a_list_item_keeps_its_nested_items_at_their_depth() {
+        let joined = |source: &str| {
+            let mut note = Note::new(source.into());
+            let b = note.blocks().iter().position(|shown| shown.text == "b").unwrap();
+            let range = note.offset(b - 1, usize::MAX)..note.offset(b, usize::MAX);
+            note.replace(range, "");
+            note.markdown().to_string()
+        };
+        let backspaced = |source: &str| {
+            let mut note = Note::new(source.into());
+            let b = note.blocks().iter().position(|shown| shown.text == "b").unwrap();
+            let start = note.offset(b, 0);
+            note.backspace(start).unwrap();
+            note.markdown().to_string()
+        };
+        assert_eq!(joined("- a\n- b\n  - c\n- d\n"), "- a\n  - c\n- d\n");
+        assert_eq!(backspaced("- a\n- b\n  - c\n- d\n"), "- ab\n  - c\n- d\n");
+        assert_eq!(backspaced("- a\n  - x\n- b\n  - c\n"), "- a\n  - xb\n  - c\n");
+        assert_eq!(joined("- a\n    - b\n        - c\n    - d\n"), "- a\n    - c\n    - d\n");
+        assert_eq!(backspaced("- a\n    - b\n        - c\n    - d\n"), "- ab\n    - c\n    - d\n");
+        assert_eq!(outline(&joined("Para\n\n- b\n  - c\n")), [(Kind::Paragraph, 0, "Para".into()), (Kind::Bullet, 0, "c".into())]);
     }
 
     #[test]
