@@ -16,9 +16,13 @@ pub fn show(app: &App, source: Source, path: PathBuf) {
 }
 
 pub fn viewer(app: &App) -> View {
-    let text = app.markdown().map(|source| source.text.clone()).unwrap_or_default();
-    component(move |cx| {
-        let value = cx.state(TextValue::from(text));
+    let content = app.markdown().map(|source| source.text.clone()).unwrap_or_default();
+    let notice = {
+        let notice = app.notice.clone();
+        move || notice.get()
+    };
+    let source = component(move |cx| {
+        let value = cx.state(TextValue::from(content));
         text_area_value("Markdown source", value)
             .read_only(true)
             .w_full()
@@ -28,5 +32,13 @@ pub fn viewer(app: &App) -> View {
             .text_size(14.)
             .text_color(theme::ink())
             .bg(theme::paper())
+    });
+    column().w_full().h_full().child(div().grow().min_h(0.).w_full().child(source)).child_when(notice, |message, _| {
+        row()
+            .w_full()
+            .h(36.)
+            .bg(theme::chrome())
+            .items_center()
+            .child(text(message).text_size(12.).text_color(theme::danger()).truncate().px(16.))
     })
 }
