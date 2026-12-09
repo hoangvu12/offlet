@@ -78,7 +78,7 @@ pub enum Document {
     Word(docx::view::Reader),
     Deck(Deck),
     Pdf,
-    Markdown(markdown::doc::Source),
+    Markdown(Rc<RefCell<markdown::view::Markdown>>),
 }
 
 impl Document {
@@ -95,14 +95,30 @@ impl Document {
     fn undo_depth(&self) -> usize {
         match self {
             Document::Workbook(doc) => doc.wb.history_state().undo_depth,
-            Document::Word(_) | Document::Deck(_) | Document::Pdf | Document::Markdown(_) => 0,
+            Document::Markdown(md) => md.borrow().state(),
+            Document::Word(_) | Document::Deck(_) | Document::Pdf => 0,
         }
     }
 
     fn save(&self) -> Result<Vec<u8>, String> {
         match self {
             Document::Workbook(doc) => doc.wb.save().map_err(|e| e.to_string()),
-            Document::Word(_) | Document::Deck(_) | Document::Pdf | Document::Markdown(_) => Err(format!("Offlet can't save {} files yet", self.format().kind())),
+            Document::Markdown(md) if md.borrow().source.read_only => Err("this file isn't valid UTF-8, so Offlet can't save it".into()),
+            Document::Markdown(md) => Ok(md.borrow().bytes()),
+            Document::Word(_) | Document::Deck(_) | Document::Pdf => Err(format!("Offlet can't save {} files yet", self.format().kind())),
+        }
+    }
+
+    fn saved(&self, bytes: &[u8]) {
+        if let Document::Markdown(md) = self {
+            md.borrow_mut().saved(bytes);
+        }
+    }
+
+    fn changed_on_disk(&self, path: &Path) -> bool {
+        match self {
+            Document::Markdown(md) => markdown::doc::changed_on_disk(path, &md.borrow().source),
+            _ => false,
         }
     }
 }
@@ -267,8 +283,23 @@ impl App {
         Ref::filter_map(self.document()?, |d| if let Document::Deck(deck) = d { Some(deck) } else { None }).ok()
     }
 
-    pub fn markdown(&self) -> Option<Ref<'_, markdown::doc::Source>> {
-        Ref::filter_map(self.document()?, |d| if let Document::Markdown(source) = d { Some(source) } else { None }).ok()
+    pub fn markdown(&self) -> Option<Rc<RefCell<markdown::view::Markdown>>> {
+        match &*self.document()? {
+            Document::Markdown(md) => Some(md.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn file_path(&self) -> Option<PathBuf> {
+        self.file.borrow().as_ref().map(|file| file.path.clone())
+    }
+
+    pub fn dialogs(&self) -> FileDialogs {
+        self.dialogs.clone()
+    }
+
+    pub fn edited(&self, stepped_through_history: bool) {
+        self.track_changes(stepped_through_history);
     }
 
     pub fn sheet_id(&self) -> SheetId {
@@ -594,7 +625,11 @@ impl App {
         std::fs::rename(&temp, path).map_err(|e| {
             let _ = std::fs::remove_file(&temp);
             e.to_string()
-        })
+        })?;
+        if let Some(document) = self.document() {
+            document.saved(&bytes);
+        }
+        Ok(())
     }
 
     pub fn save(&self) {
@@ -602,7 +637,37 @@ impl App {
             self.commit_edit();
         }
         let Some(path) = self.file.borrow().as_ref().map(|f| f.path.clone()) else { return };
-        match self.write(&path) {
+        if self.document().is_some_and(|document| document.changed_on_disk(&path)) {
+            self.overwrite_or_reload(path);
+            return;
+        }
+        self.save_to(&path);
+    }
+
+    fn overwrite_or_reload(&self, path: PathBuf) {
+        let (app, dialogs) = (self.clone(), self.dialogs.clone());
+        self.tasks.spawn(async move {
+            let question = PromptOptions::new(
+                "Offlet",
+                format!("Another program changed {} after Offlet opened it.
+
+Yes saves your version over it. No reloads it from disk and drops your changes.", app.file_name.get()),
+            )
+            .buttons(PromptButtons::YesNoCancel)
+            .level(PromptLevel::Warning);
+            match dialogs.prompt(question).await {
+                Ok(PromptResponse::Yes) => app.save_to(&path),
+                Ok(PromptResponse::No) => {
+                    app.dirty.set(false);
+                    app.open_unprompted(path);
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn save_to(&self, path: &Path) {
+        match self.write(path) {
             Ok(()) => {
                 self.mark_saved();
                 self.notice.set(None);

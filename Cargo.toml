@@ -22,6 +22,7 @@ hayro = "0.10.0"
 betteroffice-docx = { version = "0.6.0", default-features = false, features = ["raster", "fonts-latin", "fonts-intl"] }
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
+resvg = { version = "0.46", default-features = false, features = ["raster-images"] }
 quick-xml = "0.41"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "json"] }
