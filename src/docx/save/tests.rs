@@ -222,6 +222,34 @@ fn text_typed_through_the_engine_is_saved_without_a_flush() {
     );
 }
 
+#[test]
+fn pasted_html_with_bold_a_link_and_a_list_is_saved() {
+    let original = fixture::docx(Body::Spliced);
+    let mut engine = crate::docx::engine::Engine::open(&original).unwrap();
+    let at = Loc { story: "body".to_owned(), para: PLAIN.to_owned(), offset: TABLE_BEFORE_PLAIN };
+    engine.select(at.clone(), at);
+    let pasted = crate::docx::clipboard::from_html(r#"<!--StartFragment--><p><b>Bold pasted</b> and <a href="https://example.com/">a link</a></p><ul><li>item one</li><li>item two</li></ul><!--EndFragment-->"#);
+    engine.paste(pasted, false).unwrap();
+    let (doc, source) = engine.flushed().unwrap();
+    let saved = super::save(doc, source).unwrap();
+
+    let document = reopened(&saved.bytes);
+    let paragraphs: Vec<Value> = document.paragraphs().into_iter().map(|paragraph| serde_json::to_value(paragraph).unwrap()).collect();
+    let starting = |prefix: &str| {
+        paragraphs
+            .iter()
+            .find(|paragraph| runs(paragraph).iter().map(|(text, _)| text.as_str()).collect::<String>().starts_with(prefix))
+            .unwrap_or_else(|| panic!("no paragraph starting {prefix:?}"))
+    };
+    let pasted = runs(&paragraph(&document, PLAIN));
+    assert!(pasted.iter().any(|(text, formatting)| text == "Bold pasted" && formatting["bold"] == true), "{pasted:?}");
+    for item in ["item one", "item two"] {
+        assert_eq!(starting(item)["listRendering"]["numFmt"], "bullet", "{item}");
+    }
+    assert!(part(&saved.bytes, "word/document.xml").contains("<w:hyperlink "));
+    assert!(part(&saved.bytes, "word/_rels/document.xml.rels").contains(r#"Target="https://example.com/""#));
+}
+
 fn a_save_without_edits_is_the_source_package(body: Body) {
     let (original, doc) = opened(body);
     let saved = super::save(&doc, &original).unwrap();

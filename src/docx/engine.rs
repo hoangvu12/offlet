@@ -440,7 +440,9 @@ impl Engine {
         }
         for (para, kind) in lists {
             let attrs = doc.ensure_list_definition(&ctx, &at.story, &para, kind).map_err(|e| e.to_string())?;
-            let delta = ParaAttrDelta { other: attrs.into_iter().map(|(key, value)| (key, Some(value))).collect(), ..ParaAttrDelta::default() };
+            let mut other: BTreeMap<String, Option<Any>> = attrs.into_iter().map(|(key, value)| (key, Some(value))).collect();
+            other.insert("hangingIndent".to_owned(), Some(Any::Bool(true)));
+            let delta = ParaAttrDelta { other, ..ParaAttrDelta::default() };
             doc.set_paragraph_attrs(&ctx, &ParaSelector::One(para), &delta).map_err(|e| e.to_string())?;
         }
         self.change = Some(Change::Edited);
