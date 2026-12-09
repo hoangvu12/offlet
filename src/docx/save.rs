@@ -10,7 +10,8 @@ use docx_parse::relationships::resolve_relative_path;
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
+    S13SpliceAnchor, S13SplicedPart, SectionEdits, SerializerDeterminism,
+    write_docx_s13_parts_with_report,
 };
 use docx_parse::{HeaderFooter, Note, S9PackageWire};
 use sha2::{Digest, Sha256};
@@ -20,6 +21,7 @@ use paragraph::{CommentMark, CommentMarkKind, Ids, Rebuild, StoryParagraph};
 mod formatting;
 mod lists;
 mod paragraph;
+mod sections;
 mod verify;
 
 #[cfg(test)]
@@ -463,6 +465,24 @@ impl Model {
         }
         self.package.document.comments = comments.model;
 
+        let document_xml = parts
+            .iter()
+            .find(|(name, _)| *name == self.document_path)
+            .map(|(_, data)| data.as_slice())
+            .ok_or("the package has no document part")?;
+        let section_edits = sections::section_edits(
+            doc,
+            baseline,
+            edited.order.get("body").map_or(&[], Vec::as_slice),
+            &sources(baseline),
+            document_xml,
+        )?;
+        if section_edits.is_some() {
+            self.package.document.final_section_properties = sections::final_properties(doc)?;
+        }
+        let paragraph_ids =
+            paragraph_ids(plan, comments.removed, section_edits, &self.document_path);
+
         let package = &self.package;
         let mut body =
             serde_json::to_value(&package.document).map_err(|error| error.to_string())?;
@@ -489,7 +509,7 @@ impl Model {
                 modified_by: None,
             },
             selective: None,
-            paragraph_ids: Some(paragraph_ids(plan, comments.removed)),
+            paragraph_ids: Some(paragraph_ids),
         };
         Ok((request, num_ids))
     }
@@ -849,9 +869,20 @@ fn insert(blocks: &mut Vec<BlockContent>, anchor: &Anchor, paragraphs: &[Paragra
 }
 
 fn paragraph_ids(
-    plan: docx_edit::ParagraphSavePlan,
+    mut plan: docx_edit::ParagraphSavePlan,
     removed_comment_ids: Vec<String>,
+    section_edits: Option<SectionEdits>,
+    document_path: &str,
 ) -> S13ParagraphIds {
+    let is_document = |part: &str| part.trim_start_matches('/') == document_path;
+    if section_edits.is_some() {
+        plan.patched_parts.retain(|(part, _)| !is_document(part));
+    }
+    let spliced_document = plan
+        .spliced_parts
+        .iter()
+        .any(|part| is_document(&part.part));
+    let section_edits = section_edits.filter(|_| spliced_document);
     let spliced = |part: SplicedPart| S13SplicedPart {
         part: part.part,
         sha256: part.sha256,
@@ -877,7 +908,7 @@ fn paragraph_ids(
     };
     S13ParagraphIds {
         removed_comment_ids,
-        section_edits: None,
+        section_edits,
         assignments: plan
             .assignments
             .into_iter()
