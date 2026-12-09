@@ -309,7 +309,8 @@ impl Builder<'_> {
 
     fn close_tight_item(&mut self) {
         if let Some(open) = self.open.as_ref().filter(|open| open.in_tight_item) {
-            self.close(open.end);
+            let line_end = self.text[open.end..].find('\n').map_or(self.text.len(), |newline| open.end + newline + 1);
+            self.close(line_end);
         }
     }
 
@@ -502,7 +503,7 @@ mod tests {
 
     #[test]
     fn text_between_blocks_is_only_blank_lines_indents_and_quote_markers() {
-        for text in [DOCUMENT, "> a\n>\n> b\n", "- a\n\n  b\n\n  - c\n", ">\n\npara", "1. x\n   ```\n   code\n   ```\n"] {
+        for text in [DOCUMENT, "> a\n>\n> b\n", "- a\n\n  b\n\n  - c\n", ">\n\npara", "1. x\n   ```\n   code\n   ```\n", "- *a*\n  - [b](c)\n- `d`"] {
             let mut at = 0;
             for block in parse(text) {
                 assert!(block.source.start >= at, "{text:?}: {block:?} overlaps the block before it");
