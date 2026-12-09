@@ -351,11 +351,23 @@ impl App {
     }
 
     pub fn select_sheet(&self, index: u32) {
-        if self.editing.get() {
-            self.commit_edit();
+        let keep = self.takes_references();
+        if self.editing.get() && !keep && !self.commit_edit() {
+            return;
         }
         self.sheet.set(index);
         self.reset_scroll();
+        if keep {
+            let (origin, selection) = self.entry.origin.get();
+            self.selection.set(if index == origin { selection } else { Selection::at(0, 0) });
+            self.touch();
+            let caret = self.caret();
+            if let Some(bar) = self.nodes.borrow().bar.clone() {
+                bar.focus();
+                bar.set_selection(caret, caret);
+            }
+            return;
+        }
         self.selection.set(Selection::at(0, 0));
         self.load_input();
         self.touch();
@@ -363,14 +375,15 @@ impl App {
     }
 
     pub fn begin_edit(&self, replace_with: Option<String>) {
-        self.entry.mode.set(if replace_with.is_some() { entry::Mode::Enter } else { entry::Mode::Edit });
+        let mode = if replace_with.is_some() { entry::Mode::Enter } else { entry::Mode::Edit };
         match replace_with {
             Some(text) => {
                 self.input.set(text);
             }
             None => self.load_input(),
         }
-        self.editing.set(true);
+        self.start_entry(mode);
+        self.entry.field.set(entry::Field::Cell);
         let editor = self.nodes.borrow().editor.clone();
         if let Some(editor) = editor {
             editor.focus();
@@ -381,13 +394,18 @@ impl App {
 
     pub fn cancel_edit(&self) {
         self.editing.set(false);
+        self.notice.set(None);
+        self.entry.pointer.set(None);
+        self.return_to_origin();
         self.load_input();
         self.focus_grid();
     }
 
-    pub fn commit_edit(&self) {
+    pub fn commit_edit(&self) -> bool {
+        let Some(text) = self.checked_entry() else { return false };
+        self.entry.pointer.set(None);
+        self.return_to_origin();
         let (row, col) = self.selection.get().cell;
-        let text = self.input.get();
         let outcome = self.doc.borrow_mut().as_mut().map(|d| d.wb.edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
         self.editing.set(false);
         match outcome {
@@ -404,6 +422,7 @@ impl App {
         }
         self.load_input();
         self.focus_grid();
+        true
     }
 
     pub fn select(&self, row: u32, col: u32, extend: bool) {

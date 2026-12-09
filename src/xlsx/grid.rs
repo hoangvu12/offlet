@@ -12,11 +12,12 @@ use zgx::text_layout::{FontFamily, FontStyle};
 use zgx::theme::Themes;
 
 use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, column_name, columns, rows, track_at};
-use super::entry::{Field, editor_keys};
+use super::entry::{Field, caret_follower, editor_keys, highlight};
 use super::find::find_panel;
 use super::keys::ready_key;
 use super::menus::grid_menu;
 use super::panes::Marks;
+use super::point::{formula_help, reference_marks};
 use super::resize::{Edge, edge_at};
 use super::structure::Axis;
 use crate::app::{App, Selection};
@@ -288,8 +289,15 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
             }
             InputEvent::PointerDown { x, y, button: PointerButton::Primary } => {
                 let Some((row, col)) = hit(x, y) else { return };
-                if app.editing.get() {
-                    app.commit_edit();
+                if app.point_press(row, col, e.pointer_modifiers().shift) {
+                    e.prevent_default();
+                    e.capture_pointer();
+                    dragging.set(true);
+                    return;
+                }
+                if app.editing.get() && !app.commit_edit() {
+                    e.prevent_default();
+                    return;
                 }
                 pick(&app, row, col, e.pointer_modifiers().shift);
                 if row.is_some() && col.is_some() && e.click_count() == 2 {
@@ -302,7 +310,9 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
                 dragging.set(true);
             }
             InputEvent::PointerMove { x, y } if dragging.get() => {
-                if let Some((Some(r), Some(c))) = hit(x, y) {
+                if let Some((Some(r), Some(c))) = hit(x, y)
+                    && !app.point_drag(r, c)
+                {
                     let s = app.selection.get();
                     if s.extent != (r, c) {
                         app.selection.set(Selection { extent: (r, c), ..s });
@@ -363,7 +373,7 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, hover: Signal<Option<Axis>>, resizi
             }
         });
 
-    div().relative().w_full().h_full().overflow_hidden().child(canvas_view).child(editor(app)).child(find_panel(app))
+    div().relative().w_full().h_full().overflow_hidden().child(canvas_view).child(reference_marks(app)).child(editor(app)).child(formula_help(app)).child(find_panel(app))
 }
 
 fn editor(app: &App) -> View {
@@ -373,10 +383,16 @@ fn editor(app: &App) -> View {
             app.revision.get();
             app.scroll.get();
             app.zoom.get();
-            let editing = app.editing.get();
+            app.sheet.get();
+            let editing = app.editing.get() && !app.editing_elsewhere();
             let (row, col) = app.selection.get().cell;
             match cell_box(&app, row, col).filter(|_| editing) {
-                Some((x, y, w, h)) => Styles::new().left(x - 1.).top(y - 1.).w(w + 1.).h(h + 1.).visible(),
+                Some((x, y, w, h)) => {
+                    let (room, _) = app.viewport.get();
+                    let text = app.input.with(|t| t.lines().map(|line| line.chars().count()).max().unwrap_or(0)) as f32 * 9. * app.zoom.get() + 16.;
+                    let w = (w + 1.).max(text.min(room + HEAD_W - x));
+                    Styles::new().left(x - 1.).top(y - 1.).w(w).h(h + 1.).visible()
+                }
                 None => Styles::new().left(-10_000.).top(0.).w(10.).h(10.).invisible(),
             }
         }
@@ -403,5 +419,7 @@ fn editor(app: &App) -> View {
             let app = app.clone();
             move |handle| app.nodes.borrow_mut().editor = Some(handle)
         })
+        .span_highlighter(highlight)
+        .on_caret(caret_follower(app, Field::Cell))
         .on_event(editor_keys(app, Field::Cell))
 }

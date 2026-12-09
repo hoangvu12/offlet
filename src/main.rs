@@ -24,6 +24,7 @@ mod xlsx {
     pub mod entry;
     pub mod find;
     pub mod format;
+    pub mod formula;
     pub mod freeze;
     pub mod geometry;
     pub mod grid;
@@ -33,6 +34,7 @@ mod xlsx {
     pub mod merge;
     pub mod paint;
     pub mod panes;
+    pub mod point;
     pub mod resize;
     pub mod sheets;
     pub mod structure;

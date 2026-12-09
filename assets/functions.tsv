@@ -1,0 +1,498 @@
+ABS	number	Returns the absolute value of a number
+ACCRINT	issue, first_interest, settlement, rate, par, frequency, [basis], [calc_method]	Returns the accrued interest for a security that pays periodic interest
+ACCRINTM	issue, settlement, rate, par, [basis]	Returns the accrued interest for a security that pays interest at maturity
+ACOS	number	Returns the arccosine of a number
+ACOSH	number	Returns the inverse hyperbolic cosine of a number
+ACOT	number	Returns the arccotangent of a number
+ACOTH	number	Returns the hyperbolic arccotangent of a number
+ADDRESS	row_num, column_num, [abs_num], [a1], [sheet_text]	Returns a reference as text to a single cell in a worksheet
+AGGREGATE	function_num, options, ref1, [ref2], ...	Returns an aggregate in a list or database
+AMORDEGRC	cost, date_purchased, first_period, salvage, period, rate, [basis]	Returns the depreciation for each accounting period by using a depreciation coefficient
+AMORLINC	cost, date_purchased, first_period, salvage, period, rate, [basis]	Returns the depreciation for each accounting period
+ANCHORARRAY	reference	Returns the whole spilled range of the dynamic array formula in the referenced cell (the # spill operator)
+AND	logical1, [logical2], ...	Returns TRUE if all of its arguments are TRUE
+ARABIC	text	Converts a Roman number to Arabic, as a number
+AREAS	reference	Returns the number of areas in a reference
+ARRAYTOTEXT	array, [format]	Returns an array of text values from any specified range
+ASC	text	Changes full-width (double-byte) English letters or katakana within a string to half-width (single-byte) characters
+ASIN	number	Returns the arcsine of a number
+ASINH	number	Returns the inverse hyperbolic sine of a number
+ATAN	number	Returns the arctangent of a number
+ATAN2	x_num, y_num	Returns the arctangent from x- and y-coordinates
+ATANH	number	Returns the inverse hyperbolic tangent of a number
+AVEDEV	number1, [number2], ...	Returns the average of the absolute deviations of data points from their mean
+AVERAGE	number1, [number2], ...	Returns the average of its arguments
+AVERAGEA	value1, [value2], ...	Returns the average of its arguments, including numbers, text, and logical values
+AVERAGEIF	range, criteria, [average_range]	Returns the average (arithmetic mean) of all the cells in a range that meet a given criteria
+AVERAGEIFS	average_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...	Returns the average (arithmetic mean) of all cells that meet multiple criteria
+BAHTTEXT	number	Converts a number to text, using the baht currency format
+BASE	number, radix, [min_length]	Converts a number into a text representation with the given radix (base)
+BESSELI	x, n	Returns the modified Bessel function In(x)
+BESSELJ	x, n	Returns the Bessel function Jn(x)
+BESSELK	x, n	Returns the modified Bessel function Kn(x)
+BESSELY	x, n	Returns the Bessel function Yn(x)
+BETA.DIST	x, alpha, beta, cumulative, [A], [B]	Returns the beta cumulative distribution function
+BETA.INV	probability, alpha, beta, [A], [B]	Returns the inverse of the cumulative distribution function for a specified beta distribution
+BETADIST	x, alpha, beta, [A], [B]	Returns the beta cumulative distribution function
+BETAINV	probability, alpha, beta, [A], [B]	Returns the inverse of the cumulative distribution function for a specified beta distribution
+BIN2DEC	number	Converts a binary number to decimal
+BIN2HEX	number, [places]	Converts a binary number to hexadecimal
+BIN2OCT	number, [places]	Converts a binary number to octal
+BINOM.DIST	number_s, trials, probability_s, cumulative	Returns the individual term binomial distribution probability
+BINOM.DIST.RANGE	trials, probability_s, number_s, [number_s2]	Returns the probability of a trial result using a binomial distribution
+BINOM.INV	trials, probability_s, alpha	Returns the smallest value for which the cumulative binomial distribution is less than or equal to a criterion
+BINOMDIST	number_s, trials, probability_s, cumulative	Returns the individual term binomial distribution probability
+BITAND	number1, number2	Returns a 'Bitwise And' of two numbers
+BITLSHIFT	number, shift_amount	Returns a value number shifted left by shift_amount bits
+BITOR	number1, number2	Returns a bitwise OR of 2 numbers
+BITRSHIFT	number, shift_amount	Returns a value number shifted right by shift_amount bits
+BITXOR	number1, number2	Returns a bitwise 'Exclusive Or' of two numbers
+BYCOL	array, lambda(column)	Applies a LAMBDA to each column and returns an array of the results
+BYROW	array, lambda(row)	Applies a LAMBDA to each row and returns an array of the results
+CEILING	number, significance	Rounds a number to the nearest integer or to the nearest multiple of significance
+CEILING.MATH	number, [significance], [mode]	Rounds a number up, to the nearest integer or to the nearest multiple of significance
+CEILING.PRECISE	number, [significance]	Rounds a number up to the nearest integer or to the nearest multiple of significance, regardless of sign
+CELL	info_type, [reference]	Returns information about the formatting, location, or contents of a cell
+CHAR	number	Returns the character specified by the code number
+CHIDIST	x, deg_freedom	Returns the one-tailed probability of the chi-squared distribution
+CHIINV	probability, deg_freedom	Returns the inverse of the one-tailed probability of the chi-squared distribution
+CHISQ.DIST	x, deg_freedom, cumulative	Returns the left-tailed probability of the chi-squared distribution
+CHISQ.DIST.RT	x, deg_freedom	Returns the one-tailed probability of the chi-squared distribution
+CHISQ.INV	probability, deg_freedom	Returns the inverse of the left-tailed probability of the chi-squared distribution
+CHISQ.INV.RT	probability, deg_freedom	Returns the inverse of the one-tailed probability of the chi-squared distribution
+CHISQ.TEST	actual_range, expected_range	Returns the test for independence
+CHITEST	actual_range, expected_range	Returns the test for independence
+CHOOSE	index_num, value1, [value2], ...	Chooses a value from a list of values
+CHOOSECOLS	array, col_num1, [col_num2], ...	Returns the specified columns from an array
+CHOOSEROWS	array, row_num1, [row_num2], ...	Returns the specified rows from an array
+CLEAN	text	Removes all nonprintable characters from text
+CODE	text	Returns a numeric code for the first character in a text string
+COLUMN	[reference]	Returns the column number of a reference
+COLUMNS	array	Returns the number of columns in a reference
+COMBIN	number, number_chosen	Returns the number of combinations for a given number of objects
+COMBINA	number, number_chosen	Returns the number of combinations with repetitions for a given number of items
+COMPLEX	real_num, i_num, [suffix]	Converts real and imaginary coefficients into a complex number
+CONCAT	text1, [text2], ...	Combines the text from multiple ranges and/or strings, without a delimiter or IgnoreEmpty arguments
+CONCATENATE	text1, [text2], ...	Joins several text items into one text item
+CONFIDENCE	alpha, standard_dev, size	Returns the confidence interval for a population mean
+CONFIDENCE.NORM	alpha, standard_dev, size	Returns the confidence interval for a population mean
+CONFIDENCE.T	alpha, standard_dev, size	Returns the confidence interval for a population mean, using a Student's t distribution
+CONVERT	number, from_unit, to_unit	Converts a number from one measurement system to another
+CORREL	array1, array2	Returns the correlation coefficient between two data sets
+COS	number	Returns the cosine of a number
+COSH	number	Returns the hyperbolic cosine of a number
+COT	number	Returns the cotangent of an angle
+COTH	number	Returns the hyperbolic cotangent of a number
+COUNT	value1, [value2], ...	Counts how many numbers are in the list of arguments
+COUNTA	value1, [value2], ...	Counts how many values are in the list of arguments
+COUNTBLANK	range	Counts the number of blank cells within a range
+COUNTIF	range, criteria	Counts the number of cells within a range that meet the given criteria
+COUNTIFS	criteria_range1, criteria1, [criteria_range2, criteria2], ...	Counts the number of cells within a range that meet multiple criteria
+COUPDAYBS	settlement, maturity, frequency, [basis]	Returns the number of days from the beginning of the coupon period to the settlement date
+COUPDAYS	settlement, maturity, frequency, [basis]	Returns the number of days in the coupon period that contains the settlement date
+COUPDAYSNC	settlement, maturity, frequency, [basis]	Returns the number of days from the settlement date to the next coupon date
+COUPNCD	settlement, maturity, frequency, [basis]	Returns the next coupon date after the settlement date
+COUPNUM	settlement, maturity, frequency, [basis]	Returns the number of coupons payable between the settlement date and maturity date
+COUPPCD	settlement, maturity, frequency, [basis]	Returns the previous coupon date before the settlement date
+COVAR	array1, array2	Returns covariance, the average of the products of paired deviations
+COVARIANCE.P	array1, array2	Returns covariance, the average of the products of paired deviations
+COVARIANCE.S	array1, array2	Returns the sample covariance, the average of the products deviations for each data point pair
+CRITBINOM	trials, probability_s, alpha	Returns the smallest value for which the cumulative binomial distribution is less than or equal to a criterion
+CSC	number	Returns the cosecant of an angle
+CSCH	number	Returns the hyperbolic cosecant of an angle
+CUMIPMT	rate, nper, pv, start_period, end_period, type	Returns the cumulative interest paid between two periods
+CUMPRINC	rate, nper, pv, start_period, end_period, type	Returns the cumulative principal paid on a loan between two periods
+DATE	year, month, day	Returns the serial number of a particular date
+DATEDIF	start_date, end_date, unit	Calculates the number of days, months, or years between two dates
+DATEVALUE	date_text	Converts a date in the form of text to a serial number
+DAVERAGE	database, field, criteria	Returns the average of selected database entries
+DAY	serial_number	Converts a serial number to a day of the month
+DAYS	end_date, start_date	Returns the number of days between two dates
+DAYS360	start_date, end_date, [method]	Calculates the number of days between two dates based on a 360-day year
+DB	cost, salvage, life, period, [month]	Returns the depreciation of an asset for a specified period by using the fixed-declining balance method
+DBCS	text	Changes half-width (single-byte) English letters or katakana within a string to full-width (double-byte) characters
+DCOUNT	database, field, criteria	Counts the cells that contain numbers in a database
+DCOUNTA	database, field, criteria	Counts nonblank cells in a database
+DDB	cost, salvage, life, period, [factor]	Returns the depreciation of an asset for a specified period by using the double-declining balance method
+DEC2BIN	number, [places]	Converts a decimal number to binary
+DEC2HEX	number, [places]	Converts a decimal number to hexadecimal
+DEC2OCT	number, [places]	Converts a decimal number to octal
+DECIMAL	text, radix	Converts a text representation of a number in a given base into a decimal number
+DEGREES	angle	Converts radians to degrees
+DELTA	number1, [number2]	Tests whether two values are equal
+DEVSQ	number1, [number2], ...	Returns the sum of squares of deviations
+DGET	database, field, criteria	Extracts from a database a single record that matches the specified criteria
+DISC	settlement, maturity, pr, redemption, [basis]	Returns the discount rate for a security
+DMAX	database, field, criteria	Returns the maximum value from selected database entries
+DMIN	database, field, criteria	Returns the minimum value from selected database entries
+DOLLAR	number, [decimals]	Converts a number to text, using the $ (dollar) currency format
+DOLLARDE	fractional_dollar, fraction	Converts a dollar price, expressed as a fraction, into a dollar price, expressed as a decimal number
+DOLLARFR	decimal_dollar, fraction	Converts a dollar price, expressed as a decimal number, into a dollar price, expressed as a fraction
+DPRODUCT	database, field, criteria	Multiplies the values in a particular field of records that match the criteria in a database
+DROP	array, rows, [columns]	Excludes a specified number of rows or columns from the start or end of an array
+DSTDEV	database, field, criteria	Estimates the standard deviation based on a sample of selected database entries
+DSTDEVP	database, field, criteria	Calculates the standard deviation based on the entire population of selected database entries
+DSUM	database, field, criteria	Adds the numbers in the field column of records in the database that match the criteria
+DURATION	settlement, maturity, coupon, yld, frequency, [basis]	Returns the annual duration of a security with periodic interest payments
+DVAR	database, field, criteria	Estimates variance based on a sample from selected database entries
+DVARP	database, field, criteria	Calculates variance based on the entire population of selected database entries
+EDATE	start_date, months	Returns the serial number of the date that is the indicated number of months before or after the start date
+EFFECT	nominal_rate, npery	Returns the effective annual interest rate
+ENCODEURL	text	Returns a URL-encoded string
+EOMONTH	start_date, months	Returns the serial number of the last day of the month before or after a specified number of months
+ERF	lower_limit, [upper_limit]	Returns the error function
+ERF.PRECISE	x	Returns the error function
+ERFC	x	Returns the complementary error function
+ERFC.PRECISE	x	Returns the complementary ERF function integrated between x and infinity
+ERROR.TYPE	error_val	Returns a number corresponding to an error type
+EUROCONVERT	number, source, target, full_precision, triangulation_precision	Converts a number to or from euros, or between euro member currencies using the euro as an intermediary
+EVEN	number	Rounds a number up to the nearest even integer
+EXACT	text1, text2	Checks to see if two text values are identical
+EXP	number	Returns e raised to the power of a given number
+EXPAND	array, rows, [columns], [pad_with]	Expands or pads an array to specified row and column dimensions
+EXPON.DIST	x, lambda, cumulative	Returns the exponential distribution
+EXPONDIST	x, lambda, cumulative	Returns the exponential distribution
+F.DIST	x, deg_freedom1, deg_freedom2, cumulative	Returns the F probability distribution
+F.DIST.RT	x, deg_freedom1, deg_freedom2	Returns the F probability distribution
+F.INV	probability, deg_freedom1, deg_freedom2	Returns the inverse of the F probability distribution
+F.INV.RT	probability, deg_freedom1, deg_freedom2	Returns the inverse of the F probability distribution
+F.TEST	array1, array2	Returns the result of an F-test
+FACT	number	Returns the factorial of a number
+FACTDOUBLE	number	Returns the double factorial of a number
+FALSE		Returns the logical value FALSE
+FDIST	x, deg_freedom1, deg_freedom2	Returns the F probability distribution
+FILTER	array, include, [if_empty]	Filters a range of data based on criteria you define
+FIND	find_text, within_text, [start_num]	Finds one text value within another (case-sensitive)
+FINDB	find_text, within_text, [start_num]	Finds one text value within another (case-sensitive)
+FINV	probability, deg_freedom1, deg_freedom2	Returns the inverse of the F probability distribution
+FISHER	x	Returns the Fisher transformation
+FISHERINV	y	Returns the inverse of the Fisher transformation
+FIXED	number, [decimals], [no_commas]	Formats a number as text with a fixed number of decimals
+FLOOR	number, significance	Rounds a number down, toward zero
+FLOOR.MATH	number, [significance], [mode]	Rounds a number down, to the nearest integer or to the nearest multiple of significance
+FLOOR.PRECISE	number, [significance]	Rounds a number down to the nearest integer or to the nearest multiple of significance, regardless of sign
+FORECAST	x, known_y's, known_x's	Returns a value along a linear trend
+FORECAST.LINEAR	x, known_y's, known_x's	Returns a future value based on existing values
+FORMULATEXT	reference	Returns the formula at the given reference as text
+FREQUENCY	data_array, bins_array	Returns a frequency distribution as a vertical array
+FTEST	array1, array2	Returns the result of an F-test
+FV	rate, nper, pmt, [pv], [type]	Returns the future value of an investment
+FVSCHEDULE	principal, schedule	Returns the future value of an initial principal after applying a series of compound interest rates
+GAMMA	number	Returns the Gamma function value
+GAMMA.DIST	x, alpha, beta, cumulative	Returns the gamma distribution
+GAMMA.INV	probability, alpha, beta	Returns the inverse of the gamma cumulative distribution
+GAMMADIST	x, alpha, beta, cumulative	Returns the gamma distribution
+GAMMAINV	probability, alpha, beta	Returns the inverse of the gamma cumulative distribution
+GAMMALN	x	Returns the natural logarithm of the gamma function
+GAMMALN.PRECISE	x	Returns the natural logarithm of the gamma function
+GAUSS	z	Returns 0.5 less than the standard normal cumulative distribution
+GCD	number1, [number2], ...	Returns the greatest common divisor
+GEOMEAN	number1, [number2], ...	Returns the geometric mean
+GESTEP	number, [step]	Tests whether a number is greater than a threshold value
+GROUPBY	row_fields, values, function, [field_headers], [total_depth], [sort_order], [filter_array], [field_relationship]	Helps a user group, aggregate, sort, and filter data based on the fields you specify
+GROWTH	known_y's, [known_x's], [new_x's], [const]	Returns values along an exponential trend
+HARMEAN	number1, [number2], ...	Returns the harmonic mean
+HEX2BIN	number, [places]	Converts a hexadecimal number to binary
+HEX2DEC	number	Converts a hexadecimal number to decimal
+HEX2OCT	number, [places]	Converts a hexadecimal number to octal
+HLOOKUP	lookup_value, table_array, row_index_num, [range_lookup]	Looks in the top row of an array and returns the value of the indicated cell
+HOUR	serial_number	Converts a serial number to an hour
+HSTACK	array1, [array2], ...	Appends arrays horizontally and in sequence to return a larger array
+HYPERLINK	link_location, [friendly_name]	Creates a shortcut or jump that opens a document stored on a network server, an intranet, or the Internet
+HYPGEOM.DIST	sample_s, number_sample, population_s, number_pop, cumulative	Returns the hypergeometric distribution
+HYPGEOMDIST	sample_s, number_sample, population_s, number_pop	Returns the hypergeometric distribution
+IF	logical_test, value_if_true, [value_if_false]	Specifies a logical test to perform
+IFERROR	value, value_if_error	Returns a value you specify if a formula evaluates to an error; otherwise, returns the result of the formula
+IFNA	value, value_if_na	Returns the value you specify if the expression resolves to #N/A, otherwise returns the expression's result
+IFS	logical_test1, value_if_true1, [logical_test2, value_if_true2], [logical_test3, value_if_true3], ...	Checks whether one or more conditions are met and returns a value that corresponds to the first TRUE condition
+IMABS	inumber	Returns the absolute value (modulus) of a complex number
+IMAGINARY	inumber	Returns the imaginary coefficient of a complex number
+IMARGUMENT	inumber	Returns the argument theta, an angle expressed in radians
+IMCONJUGATE	inumber	Returns the complex conjugate of a complex number
+IMCOS	inumber	Returns the cosine of a complex number
+IMCOSH	inumber	Returns the hyperbolic cosine of a complex number
+IMCOT	inumber	Returns the cotangent of a complex number
+IMCSC	inumber	Returns the cosecant of a complex number
+IMCSCH	inumber	Returns the hyperbolic cosecant of a complex number
+IMDIV	inumber1, inumber2	Returns the quotient of two complex numbers
+IMEXP	inumber	Returns the exponential of a complex number
+IMLN	inumber	Returns the natural logarithm of a complex number
+IMLOG10	inumber	Returns the base-10 logarithm of a complex number
+IMLOG2	inumber	Returns the base-2 logarithm of a complex number
+IMPOWER	inumber, number	Returns a complex number raised to an integer power
+IMPRODUCT	inumber1, [inumber2], ...	Returns the product of complex numbers
+IMREAL	inumber	Returns the real coefficient of a complex number
+IMSEC	inumber	Returns the secant of a complex number
+IMSECH	inumber	Returns the hyperbolic secant of a complex number
+IMSIN	inumber	Returns the sine of a complex number
+IMSINH	inumber	Returns the hyperbolic sine of a complex number
+IMSQRT	inumber	Returns the square root of a complex number
+IMSUB	inumber1, inumber2	Returns the difference between two complex numbers
+IMSUM	inumber1, [inumber2], ...	Returns the sum of complex numbers
+IMTAN	inumber	Returns the tangent of a complex number
+INDEX	array, row_num, [column_num]	Uses an index to choose a value from a reference or array
+INDIRECT	ref_text, [a1]	Returns a reference indicated by a text value
+INFO	type_text	Returns information about the current operating environment
+INT	number	Rounds a number down to the nearest integer
+INTERCEPT	known_y's, known_x's	Returns the intercept of the linear regression line
+INTRATE	settlement, maturity, investment, redemption, [basis]	Returns the interest rate for a fully invested security
+IPMT	rate, per, nper, pv, [fv], [type]	Returns the interest payment for an investment for a given period
+IRR	values, [guess]	Returns the internal rate of return for a series of cash flows
+ISBLANK	value	Returns TRUE if the value is blank
+ISERR	value	Returns TRUE if the value is any error value except #N/A
+ISERROR	value	Returns TRUE if the value is any error value
+ISEVEN	number	Returns TRUE if the number is even
+ISFORMULA	reference	Returns TRUE if there is a reference to a cell that contains a formula
+ISLOGICAL	value	Returns TRUE if the value is a logical value
+ISNA	value	Returns TRUE if the value is the #N/A error value
+ISNONTEXT	value	Returns TRUE if the value is not text
+ISNUMBER	value	Returns TRUE if the value is a number
+ISO.CEILING	number, [significance]	Returns a number that is rounded up to the nearest integer or to the nearest multiple of significance
+ISODD	number	Returns TRUE if the number is odd
+ISOMITTED	argument	Checks whether the value in a LAMBDA is missing and returns TRUE or FALSE
+ISOWEEKNUM	date	Returns the number of the ISO week number of the year for a given date
+ISPMT	rate, per, nper, pv	Calculates the interest paid during a specific period of an investment
+ISREF	value	Returns TRUE if the value is a reference
+ISTEXT	value	Returns TRUE if the value is text
+JIS	text	Changes half-width (single-byte) characters within a string to full-width (double-byte) characters
+KURT	number1, [number2], ...	Returns the kurtosis of a data set
+LAMBDA	[parameter1, parameter2, ...,] calculation	Create custom, reusable functions and call them by a friendly name
+LARGE	array, k	Returns the k-th largest value in a data set
+LCM	number1, [number2], ...	Returns the least common multiple
+LEFT	text, [num_chars]	Returns the leftmost characters from a text value
+LEFTB	text, [num_bytes]	Returns the leftmost characters from a text value
+LEN	text	Returns the number of characters in a text string
+LENB	text	Returns the number of characters in a text string
+LET	name1, name_value1, calculation_or_name2, [name_value2, calculation_or_name3...]	Assigns names to calculation results
+LINEST	known_y's, [known_x's], [const], [stats]	Returns the parameters of a linear trend
+LN	number	Returns the natural logarithm of a number
+LOG	number, [base]	Returns the logarithm of a number to a specified base
+LOG10	number	Returns the base-10 logarithm of a number
+LOGEST	known_y's, [known_x's], [const], [stats]	Returns the parameters of an exponential trend
+LOGINV	probability, mean, standard_dev	Returns the inverse of the lognormal cumulative distribution
+LOGNORM.DIST	x, mean, standard_dev, cumulative	Returns the cumulative lognormal distribution
+LOGNORM.INV	probability, mean, standard_dev	Returns the inverse of the lognormal cumulative distribution
+LOGNORMDIST	x, mean, standard_dev	Returns the cumulative lognormal distribution
+LOOKUP	lookup_value, lookup_vector, [result_vector]	Looks up values in a vector or array
+LOWER	text	Converts text to lowercase
+MAKEARRAY	rows, cols, lambda(row, col)	Returns a calculated array of a specified row and column size, by applying a LAMBDA
+MAP	array1, lambda_or_array<#>	Returns an array formed by mapping each value in the array(s) to a new value by applying a LAMBDA
+MATCH	lookup_value, lookup_array, [match_type]	Looks up values in a reference or array
+MAX	number1, [number2], ...	Returns the maximum value in a list of arguments
+MAXA	value1, [value2], ...	Returns the maximum value in a list of arguments, including numbers, text, and logical values
+MAXIFS	max_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...	Returns the maximum value among cells specified by a given set of conditions or criteria
+MDETERM	array	Returns the matrix determinant of an array
+MDURATION	settlement, maturity, coupon, yld, frequency, [basis]	Returns the Macauley modified duration for a security with an assumed par value of $100
+MEDIAN	number1, [number2], ...	Returns the median of the given numbers
+MID	text, start_num, num_chars	Returns a specific number of characters from a text string starting at the position you specify
+MIDB	text, start_num, num_bytes	Returns a specific number of characters from a text string starting at the position you specify
+MIN	number1, [number2], ...	Returns the minimum value in a list of arguments
+MINA	value1, [value2], ...	Returns the smallest value in a list of arguments, including numbers, text, and logical values
+MINIFS	min_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...	Returns the minimum value among cells specified by a given set of conditions or criteria
+MINUTE	serial_number	Converts a serial number to a minute
+MINVERSE	array	Returns the matrix inverse of an array
+MIRR	values, finance_rate, reinvest_rate	Returns the internal rate of return where positive and negative cash flows are financed at different rates
+MMULT	array1, array2	Returns the matrix product of two arrays
+MOD	number, divisor	Returns the remainder from division
+MODE	number1, [number2], ...	Returns the most common value in a data set
+MODE.MULT	number1, [number2], ...	Returns a vertical array of the most frequently occurring, or repetitive values in an array or range of data
+MODE.SNGL	number1, [number2], ...	Returns the most common value in a data set
+MONTH	serial_number	Converts a serial number to a month
+MROUND	number, multiple	Returns a number rounded to the desired multiple
+MULTINOMIAL	number1, [number2], ...	Returns the multinomial of a set of numbers
+MUNIT	dimension	Returns the unit matrix for the specified dimension
+N	value	Returns a value converted to a number
+NA		Returns the error value #N/A
+NEGBINOM.DIST	number_f, number_s, probability_s, cumulative	Returns the negative binomial distribution
+NEGBINOMDIST	number_f, number_s, probability_s	Returns the negative binomial distribution
+NETWORKDAYS	start_date, end_date, [holidays]	Returns the number of whole workdays between two dates
+NETWORKDAYS.INTL	start_date, end_date, [weekend], [holidays]	Returns the number of whole workdays between two dates using parameters to indicate weekend days
+NOMINAL	effect_rate, npery	Returns the annual nominal interest rate
+NORM.DIST	x, mean, standard_dev, cumulative	Returns the normal cumulative distribution
+NORM.INV	probability, mean, standard_dev	Returns the inverse of the normal cumulative distribution
+NORM.S.DIST	z, cumulative	Returns the standard normal cumulative distribution
+NORM.S.INV	probability	Returns the inverse of the standard normal cumulative distribution
+NORMDIST	x, mean, standard_dev, cumulative	Returns the normal cumulative distribution
+NORMINV	probability, mean, standard_dev	Returns the inverse of the normal cumulative distribution
+NORMSDIST	z	Returns the standard normal cumulative distribution
+NORMSINV	probability	Returns the inverse of the standard normal cumulative distribution
+NOT	logical	Reverses the logic of its argument
+NOW		Returns the serial number of the current date and time
+NPER	rate, pmt, pv, [fv], [type]	Returns the number of periods for an investment
+NPV	rate, value1, [value2], ...	Returns the net present value of an investment based on a series of periodic cash flows and a discount rate
+NUMBERVALUE	text, [decimal_separator], [group_separator]	Converts text to number in a locale-independent manner
+OCT2BIN	number, [places]	Converts an octal number to binary
+OCT2DEC	number	Converts an octal number to decimal
+OCT2HEX	number, [places]	Converts an octal number to hexadecimal
+ODD	number	Rounds a number up to the nearest odd integer
+ODDFPRICE	settlement, maturity, issue, first_coupon, rate, yld, redemption, frequency, [basis]	Returns the price per $100 face value of a security with an odd first period
+ODDFYIELD	settlement, maturity, issue, first_coupon, rate, pr, redemption, frequency, [basis]	Returns the yield of a security with an odd first period
+ODDLPRICE	settlement, maturity, last_interest, rate, yld, redemption, frequency, [basis]	Returns the price per $100 face value of a security with an odd last period
+ODDLYIELD	settlement, maturity, last_interest, rate, pr, redemption, frequency, [basis]	Returns the yield of a security with an odd last period
+OFFSET	reference, rows, cols, [height], [width]	Returns a reference offset from a given reference
+OR	logical1, [logical2], ...	Returns TRUE if any argument is TRUE
+PDURATION	rate, pv, fv	Returns the number of periods required by an investment to reach a specified value
+PEARSON	array1, array2	Returns the Pearson product moment correlation coefficient
+PERCENTILE	array, k	Returns the k-th percentile of values in a range
+PERCENTILE.EXC	array, k	Returns the k-th percentile of values in a range, where k is in the range 0..1, exclusive
+PERCENTILE.INC	array, k	Returns the k-th percentile of values in a range
+PERCENTOF	data_subset, data_all	Sums the values in the subset and divides it by all the values
+PERCENTRANK	array, x, [significance]	Returns the percentage rank of a value in a data set
+PERCENTRANK.EXC	array, x, [significance]	Returns the rank of a value in a data set as a percentage (0..1, exclusive) of the data set
+PERCENTRANK.INC	array, x, [significance]	Returns the percentage rank of a value in a data set
+PERMUT	number, number_chosen	Returns the number of permutations for a given number of objects
+PERMUTATIONA	number, number_chosen	Returns the number of permutations (with repetitions) for a given number of objects
+PHI	x	Returns the value of the density function for a standard normal distribution
+PHONETIC	reference	Extracts the phonetic (furigana) characters from a text string
+PI		Returns the value of pi
+PIVOTBY	row_fields, col_fields, values, function, [field_headers], [row_total_depth], [row_sort_order], [col_total_depth], [col_sort_order], [filter_array], [relative_to]	Helps a user group, aggregate, sort, and filter data based on the row and column fields that you specify
+PMT	rate, nper, pv, [fv], [type]	Returns the periodic payment for an annuity
+POISSON	x, mean, cumulative	Returns the Poisson distribution
+POISSON.DIST	x, mean, cumulative	Returns the Poisson distribution
+POWER	number, power	Returns the result of a number raised to a power
+PPMT	rate, per, nper, pv, [fv], [type]	Returns the payment on the principal for an investment for a given period
+PRICE	settlement, maturity, rate, yld, redemption, frequency, [basis]	Returns the price per $100 face value of a security that pays periodic interest
+PRICEDISC	settlement, maturity, discount, redemption, [basis]	Returns the price per $100 face value of a discounted security
+PRICEMAT	settlement, maturity, issue, rate, yld, [basis]	Returns the price per $100 face value of a security that pays interest at maturity
+PROB	x_range, prob_range, [lower_limit], [upper_limit]	Returns the probability that values in a range are between two limits
+PRODUCT	number1, [number2], ...	Multiplies its arguments
+PROPER	text	Capitalizes the first letter in each word of a text value
+PV	rate, nper, pmt, [fv], [type]	Returns the present value of an investment
+QUARTILE	array, quart	Returns the quartile of a data set
+QUARTILE.EXC	array, quart	Returns the quartile of the data set, based on percentile values from 0..1, exclusive
+QUARTILE.INC	array, quart	Returns the quartile of a data set
+QUOTIENT	numerator, denominator	Returns the integer portion of a division
+RADIANS	angle	Converts degrees to radians
+RAND		Returns a random number between 0 and 1
+RANDARRAY	[rows], [columns], [min], [max], [whole_number]	Returns an array of random numbers; you can set the rows, columns, minimum, maximum, and whole numbers
+RANDBETWEEN	bottom, top	Returns a random number between the numbers you specify
+RANK	number, ref, [order]	Returns the rank of a number in a list of numbers
+RANK.AVG	number, ref, [order]	Returns the rank of a number in a list of numbers
+RANK.EQ	number, ref, [order]	Returns the rank of a number in a list of numbers
+RATE	nper, pmt, pv, [fv], [type], [guess]	Returns the interest rate per period of an annuity
+RECEIVED	settlement, maturity, investment, discount, [basis]	Returns the amount received at maturity for a fully invested security
+REDUCE	[initial_value], array, lambda(accumulator, value, body)	Reduces an array to an accumulated value by applying a LAMBDA to each value
+REPLACE	old_text, start_num, num_chars, new_text	Replaces characters within text
+REPLACEB	old_text, start_num, num_bytes, new_text	Replaces characters within text
+REPT	text, number_times	Repeats text a given number of times
+RIGHT	text, [num_chars]	Returns the rightmost characters from a text value
+RIGHTB	text, [num_bytes]	Returns the rightmost characters from a text value
+ROMAN	number, [form]	Converts an arabic numeral to roman, as text
+ROUND	number, num_digits	Rounds a number to a specified number of digits
+ROUNDDOWN	number, num_digits	Rounds a number down, toward zero
+ROUNDUP	number, num_digits	Rounds a number up, away from zero
+ROW	[reference]	Returns the row number of a reference
+ROWS	array	Returns the number of rows in a reference
+RRI	nper, pv, fv	Returns an equivalent interest rate for the growth of an investment
+RSQ	known_y's, known_x's	Returns the square of the Pearson product moment correlation coefficient
+SCAN	[initial_value], array, lambda(accumulator, value, body)	Scans an array by applying a LAMBDA to each value and returns an array that has each intermediate value
+SEARCH	find_text, within_text, [start_num]	Finds one text value within another (not case-sensitive)
+SEARCHB	find_text, within_text, [start_num]	Finds one text value within another (not case-sensitive)
+SEC	number	Returns the secant of an angle
+SECH	number	Returns the hyperbolic secant of an angle
+SECOND	serial_number	Converts a serial number to a second
+SEQUENCE	rows, [columns], [start], [step]	Generates a list of sequential numbers in an array, such as 1, 2, 3, 4
+SERIESSUM	x, n, m, coefficients	Returns the sum of a power series based on the formula
+SHEET	[value]	Returns the sheet number of the referenced sheet
+SHEETS	[reference]	Returns the number of sheets in a reference
+SIGN	number	Returns the sign of a number
+SIN	number	Returns the sine of the given angle
+SINH	number	Returns the hyperbolic sine of a number
+SKEW	number1, [number2], ...	Returns the skewness of a distribution
+SKEW.P	number1, [number2], ...	Returns the skewness of a distribution based on a population
+SLN	cost, salvage, life	Returns the straight-line depreciation of an asset for one period
+SLOPE	known_y's, known_x's	Returns the slope of the linear regression line
+SMALL	array, k	Returns the k-th smallest value in a data set
+SORT	array, [sort_index], [sort_order], [by_col]	Sorts the contents of a range or array
+SORTBY	array, by_array1, [sort_order1], [by_array2, sort_order2], ...	Sorts the contents of a range or array based on the values in a corresponding range or array
+SQRT	number	Returns a positive square root
+SQRTPI	number	Returns the square root of (number * pi)
+STANDARDIZE	x, mean, standard_dev	Returns a normalized value
+STDEV	number1, [number2], ...	Estimates standard deviation based on a sample
+STDEV.P	number1, [number2], ...	Calculates standard deviation based on the entire population
+STDEV.S	number1, [number2], ...	Estimates standard deviation based on a sample
+STDEVA	value1, [value2], ...	Estimates standard deviation based on a sample, including numbers, text, and logical values
+STDEVP	number1, [number2], ...	Calculates standard deviation based on the entire population
+STDEVPA	value1, [value2], ...	Calculates standard deviation based on the entire population, including numbers, text, and logical values
+STEYX	known_y's, known_x's	Returns the standard error of the predicted y-value for each x in the regression
+SUBSTITUTE	text, old_text, new_text, [instance_num]	Substitutes new text for old text in a text string
+SUBTOTAL	function_num, ref1, [ref2], ...	Returns a subtotal in a list or database
+SUM	number1, [number2], ...	Adds its arguments
+SUMIF	range, criteria, [sum_range]	Adds the cells specified by a given criteria
+SUMIFS	sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...	Adds the cells in a range that meet multiple criteria
+SUMPRODUCT	array1, [array2], [array3], ...	Returns the sum of the products of corresponding array components
+SUMSQ	number1, [number2], ...	Returns the sum of the squares of the arguments
+SUMX2MY2	array_x, array_y	Returns the sum of the difference of squares of corresponding values in two arrays
+SUMX2PY2	array_x, array_y	Returns the sum of the sum of squares of corresponding values in two arrays
+SUMXMY2	array_x, array_y	Returns the sum of squares of differences of corresponding values in two arrays
+SWITCH	expression, value1, result1, [default or value2, result2], ..., [default or value3, result3]	Evaluates an expression against a list of values and returns the result of the first match, or an optional default
+SYD	cost, salvage, life, per	Returns the sum-of-years' digits depreciation of an asset for a specified period
+T	value	Converts its arguments to text
+T.DIST	x, deg_freedom, cumulative	Returns the Percentage Points (probability) for the Student t-distribution
+T.DIST.2T	x, deg_freedom	Returns the Percentage Points (probability) for the Student t-distribution
+T.DIST.RT	x, deg_freedom	Returns the Student's t-distribution
+T.INV	probability, deg_freedom	Returns the t-value of the Student's t-distribution as a function of the probability and degrees of freedom
+T.INV.2T	probability, deg_freedom	Returns the inverse of the Student's t-distribution
+T.TEST	array1, array2, tails, type	Returns the probability associated with a Student's t-test
+TAKE	array, rows, [columns]	Returns a specified number of contiguous rows or columns from the start or end of an array
+TAN	number	Returns the tangent of a number
+TANH	number	Returns the hyperbolic tangent of a number
+TBILLEQ	settlement, maturity, discount	Returns the bond-equivalent yield for a Treasury bill
+TBILLPRICE	settlement, maturity, discount	Returns the price per $100 face value for a Treasury bill
+TBILLYIELD	settlement, maturity, pr	Returns the yield for a Treasury bill
+TDIST	x, deg_freedom, tails	Returns the Student's t-distribution
+TEXT	value, format_text	Formats a number and converts it to text
+TEXTAFTER	text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found]	Returns text that occurs after given character or string
+TEXTBEFORE	text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found]	Returns text that occurs before a given character or string
+TEXTJOIN	delimiter, ignore_empty, text1, [text2], ...	Combines the text from multiple ranges and/or strings
+TEXTSPLIT	text, col_delimiter, [row_delimiter], [ignore_empty], [match_mode], [pad_with]	Splits text strings by using column and row delimiters
+TIME	hour, minute, second	Returns the serial number of a particular time
+TIMEVALUE	time_text	Converts a time in the form of text to a serial number
+TINV	probability, deg_freedom	Returns the inverse of the Student's t-distribution
+TOCOL	array, [ignore], [scan_by_column]	Returns the array in a single column
+TODAY		Returns the serial number of today's date
+TOROW	array, [ignore], [scan_by_column]	Returns the array in a single row
+TRANSPOSE	array	Returns the transpose of an array
+TREND	known_y's, [known_x's], [new_x's], [const]	Returns values along a linear trend
+TRIM	text	Removes spaces from text
+TRIMMEAN	array, percent	Returns the mean of the interior of a data set
+TRIMRANGE	range, [trim_rows], [trim_cols]	Excludes all empty rows and/or columns from the outer edges of a range or array
+TRUE		Returns the logical value TRUE
+TRUNC	number, [num_digits]	Truncates a number to an integer
+TTEST	array1, array2, tails, type	Returns the probability associated with a Student's t-test
+TYPE	value	Returns a number indicating the data type of a value
+UNICHAR	number	Returns the Unicode character that is referenced by the given numeric value
+UNICODE	text	Returns the number (code point) that corresponds to the first character of the text
+UNIQUE	array, [by_col], [exactly_once]	Returns a list of unique values in a list or range
+UPPER	text	Converts text to uppercase
+VALUE	text	Converts a text argument to a number
+VALUETOTEXT	value, [format]	Returns text from any specified value
+VAR	number1, [number2], ...	Estimates variance based on a sample
+VAR.P	number1, [number2], ...	Calculates variance based on the entire population
+VAR.S	number1, [number2], ...	Estimates variance based on a sample
+VARA	value1, [value2], ...	Estimates variance based on a sample, including numbers, text, and logical values
+VARP	number1, [number2], ...	Calculates variance based on the entire population
+VARPA	value1, [value2], ...	Calculates variance based on the entire population, including numbers, text, and logical values
+VDB	cost, salvage, life, start_period, end_period, [factor], [no_switch]	Returns the depreciation of an asset for a specified or partial period by using a declining balance method
+VLOOKUP	lookup_value, table_array, col_index_num, [range_lookup]	Looks in the first column of an array and moves across the row to return the value of a cell
+VSTACK	array1, [array2], ...	Appends arrays vertically and in sequence to return a larger array
+WEEKDAY	serial_number, [return_type]	Converts a serial number to a day of the week
+WEEKNUM	serial_number, [return_type]	Converts a serial number to a number representing where the week falls numerically with a year
+WEIBULL	x, alpha, beta, cumulative	Returns the Weibull distribution
+WEIBULL.DIST	x, alpha, beta, cumulative	Returns the Weibull distribution
+WORKDAY	start_date, days, [holidays]	Returns the serial number of the date before or after a specified number of workdays
+WORKDAY.INTL	start_date, days, [weekend], [holidays]	Returns the serial number of the date before or after a number of workdays, with custom weekend days
+WRAPCOLS	vector, wrap_count, [pad_with]	Wraps the provided row or column of values by columns after a specified number of elements
+WRAPROWS	vector, wrap_count, [pad_with]	Wraps the provided row or column of values by rows after a specified number of elements
+XIRR	values, dates, [guess]	Returns the internal rate of return for a schedule of cash flows that is not necessarily periodic
+XLOOKUP	lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode]	Searches a range or an array, and returns an item corresponding to the first match it finds
+XMATCH	lookup_value, lookup_array, [match_mode], [search_mode]	Returns the relative position of an item in an array or range of cells
+XNPV	rate, values, dates	Returns the net present value for a schedule of cash flows that is not necessarily periodic
+XOR	logical1, [logical2], ...	Returns a logical exclusive OR of all arguments
+YEAR	serial_number	Converts a serial number to a year
+YEARFRAC	start_date, end_date, [basis]	Returns the year fraction representing the number of whole days between start_date and end_date
+YIELD	settlement, maturity, rate, pr, redemption, frequency, [basis]	Returns the yield on a security that pays periodic interest
+YIELDDISC	settlement, maturity, pr, redemption, [basis]	Returns the annual yield for a discounted security; for example, a Treasury bill
+YIELDMAT	settlement, maturity, issue, rate, pr, [basis]	Returns the annual yield of a security that pays interest at maturity
+Z.TEST	array, x, [sigma]	Returns the one-tailed probability-value of a z-test
+ZTEST	array, x, [sigma]	Returns the one-tailed probability-value of a z-test
