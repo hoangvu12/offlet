@@ -16,7 +16,7 @@ clipboard-win = { version = "5", features = ["std"] }
 xlsx-model = { package = "betteroffice-xlsx-model", version = "0.6.0" }
 xlsx-calc = { package = "betteroffice-xlsx-calc", version = "0.6.0" }
 winreg = "0.56.0"
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 betteroffice-pptx = { version = "0.6.0", default-features = false, features = ["fonts", "fonts-latin"] }
 hayro = "0.10.0"
 betteroffice-docx = { version = "0.6.0", default-features = false, features = ["raster", "fonts-latin", "fonts-intl"] }
