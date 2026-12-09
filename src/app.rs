@@ -213,6 +213,14 @@ impl App {
     }
 
     pub fn open(&self, path: PathBuf) {
+        if self.dirty.get() {
+            self.after_saving_or_discarding(move |app| app.open_unprompted(path));
+        } else {
+            self.open_unprompted(path);
+        }
+    }
+
+    fn open_unprompted(&self, path: PathBuf) {
         let name = file_name(&path);
         match Format::of(&path) {
             Some(Format::Xlsx) => self.load(path, read_workbook, App::show),
@@ -565,6 +573,28 @@ impl App {
                 _ => {}
             }
         });
+    }
+
+    pub fn go_home(&self) {
+        if self.dirty.get() {
+            self.after_saving_or_discarding(App::close_file);
+        } else {
+            self.close_file();
+        }
+    }
+
+    fn close_file(&self) {
+        self.load_generation.set(self.load_generation.get() + 1);
+        *self.doc.borrow_mut() = None;
+        *self.reader.borrow_mut() = None;
+        *self.deck.borrow_mut() = None;
+        self.editing.set(false);
+        self.dirty.set(false);
+        self.problem.set(None);
+        self.notice.set(None);
+        self.file_name.set(String::new());
+        self.show_title();
+        self.page.set(Page::Start);
     }
 
     pub fn check_for_update(&self) {

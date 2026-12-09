@@ -1,5 +1,6 @@
 use std::io;
 
+use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
@@ -29,7 +30,12 @@ pub fn register() -> io::Result<()> {
         classes.create_subkey(format!(r"{extension}\OpenWithProgids"))?.0.set_value(&prog_id, &"")?;
         supported.set_value(&extension, &"")?;
     }
+    tell_shell();
     Ok(())
+}
+
+fn tell_shell() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
 }
 
 pub fn unregister() -> io::Result<()> {
@@ -42,5 +48,6 @@ pub fn unregister() -> io::Result<()> {
             let _ = progids.delete_value(&prog_id);
         }
     }
+    tell_shell();
     Ok(())
 }
