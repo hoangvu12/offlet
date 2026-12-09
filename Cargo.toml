@@ -15,6 +15,7 @@ betteroffice-xlsx-render = "0.6.0"
 clipboard-win = { version = "5", features = ["std"] }
 xlsx-model = { package = "betteroffice-xlsx-model", version = "0.6.0" }
 winreg = "0.56.0"
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
 betteroffice-pptx = { version = "0.6.0", default-features = false, features = ["fonts", "fonts-latin"] }
 hayro = "0.10.0"
 betteroffice-docx = { version = "0.6.0", default-features = false, features = ["raster", "fonts-latin", "fonts-intl"] }

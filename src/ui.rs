@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use zgx::compose::prelude::*;
@@ -6,8 +6,8 @@ use zgx::input::{InputEvent, Key};
 use zgx::platform::PlatformService;
 use zgx::theme::{Themes, TokenId};
 
-use crate::app::{App, Page, Problem};
-use crate::controls::button;
+use crate::app::{App, Page, Problem, file_name};
+use crate::controls::{button, menu_item};
 use crate::docx;
 use crate::format::Format;
 use crate::icons::{Icon, app_mark, icon};
@@ -60,9 +60,21 @@ fn title_bar(app: &App) -> View {
         let page = app.page.clone();
         move || (page.get() == Page::Viewer(Format::Xlsx)).then_some(())
     };
-    let open = {
+    let home = {
         let app = app.clone();
-        ghost("Open", Icon::FolderOpen, theme::ink()).on_click(move || app.choose_file())
+        button()
+            .child(row().items_center().justify_center().w_full().h_full().child(app_mark(18.)))
+            .w(28.)
+            .h(28.)
+            .p(0.)
+            .rounded(4.)
+            .bg(rgba(0))
+            .border(0.)
+            .hover(|s| s.bg(theme::hover()))
+            .active(|s| s.bg(theme::press()))
+            .on_click(move || app.go_home())
+            .accessible_label("Home")
+            .tooltip("Home")
     };
     let title = {
         let (name, page) = (app.file_name.clone(), app.page.clone());
@@ -106,13 +118,12 @@ fn title_bar(app: &App) -> View {
                 .h(40.)
                 .bg(theme::chrome())
                 .items_center()
-                .pl(12.)
+                .pl(7.)
                 .pr(CAPTION_BUTTONS)
                 .gap(4.)
                 .window_drag()
-                .child(app_mark(18.))
-                .child(div().w(6.))
-                .child(open)
+                .child(home)
+                .child(open_menu(app))
                 .child(div().child_when(save_visible, move |_, _| {
                     let app = app_for_save.clone();
                     ghost("Save", Icon::Save, theme::ink()).on_click(move || app.save())
@@ -194,29 +205,31 @@ fn civil(days: i64) -> (i64, usize, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m as usize, d)
 }
 
-fn recent_row(app: &App, path: PathBuf, opened: u64) -> View {
+fn file_label(path: &Path) -> View {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let folder = path.parent().unwrap_or(&path).display().to_string();
-    let glyph = Format::of(&path).map_or(Icon::File, Format::icon);
-    let target = path.clone();
+    let folder = path.parent().unwrap_or(path).display().to_string();
+    let glyph = Format::of(path).map_or(Icon::File, Format::icon);
+    row()
+        .grow()
+        .min_w(0.)
+        .items_center()
+        .gap(12.)
+        .child(div().text_color(theme::muted()).child(icon(glyph, 18.)))
+        .child(
+            column()
+                .grow()
+                .min_w(0.)
+                .gap(2.)
+                .child(text(name).text_size(14.).text_color(theme::ink()).truncate())
+                .child(text(folder.clone()).text_size(12.).text_color(theme::muted()).truncate().tooltip(folder)),
+        )
+}
+
+fn recent_row(app: &App, path: PathBuf, opened: u64) -> View {
+    let label = file_label(&path);
     let app = app.clone();
     button()
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(12.)
-                .child(div().text_color(theme::muted()).child(icon(glyph, 18.)))
-                .child(
-                    column()
-                        .grow()
-                        .min_w(0.)
-                        .gap(2.)
-                        .child(text(name).text_size(14.).text_color(theme::ink()).truncate())
-                        .child(text(folder.clone()).text_size(12.).text_color(theme::muted()).truncate().tooltip(folder)),
-                )
-                .child(text(when(opened)).text_size(12.).text_color(theme::muted())),
-        )
+        .child(row().w_full().items_center().gap(12.).child(label).child(text(when(opened)).text_size(12.).text_color(theme::muted())))
         .w_full()
         .px(12.)
         .py(10.)
@@ -225,7 +238,34 @@ fn recent_row(app: &App, path: PathBuf, opened: u64) -> View {
         .border(0.)
         .hover(|s| s.bg(theme::hover()))
         .active(|s| s.bg(theme::press()))
-        .on_click(move || app.open(target.clone()))
+        .on_click(move || app.open(path.clone()))
+}
+
+fn open_menu(app: &App) -> View {
+    let app = app.clone();
+    component(move |cx| {
+        let recents = {
+            let (list, app) = (app.recents.clone(), app.clone());
+            keyed(
+                move || list.with(|v| v.iter().map(|r| r.path.clone()).collect::<Vec<_>>()),
+                move |path, _| {
+                    let app = app.clone();
+                    menu_item(file_name(&path)).child(file_label(&path).py(2.)).on_click(move || app.open(path.clone()))
+                },
+            )
+        };
+        let has_recents = {
+            let list = app.recents.clone();
+            move || (!list.with(|v| v.is_empty())).then_some(())
+        };
+        let choose = app.clone();
+        let trigger = ghost("Open", Icon::FolderOpen, theme::ink()).child(div().text_color(theme::muted()).child(icon(Icon::ChevronDown, 12.)));
+        menu("Open", cx.state(false), trigger)
+            .w(360.)
+            .child(recents)
+            .child(div().w_full().child_when(has_recents, |_, _| div().w_full().h(1.).my(4.).bg(theme::hairline())))
+            .child(menu_item("Open file…").shortcut("Ctrl+O").on_click(move || choose.choose_file()))
+    })
 }
 
 fn start(app: &App) -> View {
