@@ -12,6 +12,8 @@ use zgx::text_layout::{FontFamily, FontStyle};
 
 const PX_PER_PT: f32 = 96.0 / 72.0;
 const ASCENT: f32 = 0.86;
+const LINE_ABOVE_BASELINE: f32 = 0.7;
+const LINE_BELOW_BASELINE: f32 = 0.2;
 const DASH: f32 = 3.;
 const DASH_GAP: f32 = 2.;
 const MEASURED_KEPT: usize = 50_000;
@@ -143,8 +145,8 @@ impl Painter<'_> {
     }
 
     fn text(&mut self, line: &str, x: f32, baseline: f32, align: Align, area: Rect, look: &Look) {
-        let middle = baseline - look.size * 0.35;
-        if middle < area.y || middle > area.y + area.height {
+        let (top, bottom) = (baseline - look.size * LINE_ABOVE_BASELINE, baseline + look.size * LINE_BELOW_BASELINE);
+        if top < area.y - 0.5 || bottom > area.y + area.height + 0.5 {
             return;
         }
         let width = measure(line, look.size, look.font);

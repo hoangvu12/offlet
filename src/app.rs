@@ -437,13 +437,10 @@ impl App {
     }
 
     pub fn reveal(&self, row: u32, col: u32) {
-        let zoom = self.zoom.get();
-        let (vw, vh) = self.viewport.get();
-        let (vw, vh) = (vw / zoom, vh / zoom);
         let doc = self.doc.borrow();
         let Some(doc) = doc.as_ref() else { return };
         let (Ok(rect), Some(panes)) = (doc.wb.cell_rect(self.sheet_id(), CellRef::new(row, col)), self.panes(doc)) else { return };
-        self.scroll.set((panes.cols.revealed(col, rect.x, rect.w, vw), panes.rows.revealed(row, rect.y, rect.h, vh)));
+        self.scroll.set((panes.cols.revealed(col, rect.x, rect.w), panes.rows.revealed(row, rect.y, rect.h)));
     }
 
     pub fn scroll_by(&self, dx: f32, dy: f32) {

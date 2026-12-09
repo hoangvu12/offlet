@@ -141,11 +141,7 @@ impl App {
 
     fn first_unfrozen(&self) -> (u32, u32) {
         let doc = self.doc.borrow();
-        let Some(doc) = doc.as_ref() else { return (0, 0) };
-        let view = self.sheet_view(doc);
-        let info = doc.wb.sheet_info_for(self.sheet_id()).ok();
-        let (rows, cols) = info.map_or((0, 0), |i| (i.frozen_rows, i.frozen_cols));
-        (if rows > 0 { view.row + rows } else { 0 }, if cols > 0 { view.col + cols } else { 0 })
+        doc.as_ref().and_then(|doc| self.panes(doc)).map_or((0, 0), |panes| (panes.rows.first, panes.cols.first))
     }
 
     fn row_end(&self, from: (u32, u32)) -> (u32, u32) {

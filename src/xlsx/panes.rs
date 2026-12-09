@@ -133,21 +133,32 @@ pub struct Pane<'a> {
     sheet: SheetId,
     axis: Axis,
     lead: u32,
-    first: u32,
+    pub first: u32,
     lead_at: f32,
     first_at: f32,
     engine_at: f32,
+    room: f32,
     pub scroll: f32,
     pub limit: f32,
 }
 
+const MOST_FROZEN: f32 = 0.75;
+
 impl<'a> Pane<'a> {
-    fn new(wb: &'a Workbook, sheet: SheetId, axis: Axis, view: u32, frozen: u32, raw: f32) -> Self {
+    fn new(wb: &'a Workbook, sheet: SheetId, axis: Axis, view: u32, frozen: u32, raw: f32, room: f32) -> Self {
+        let mut pane = Pane { wb, sheet, axis, lead: 0, first: 0, lead_at: 0., first_at: 0., engine_at: 0., room, scroll: 0., limit: f32::INFINITY };
+        pane.engine_at = pane.edge(frozen);
         let lead = if frozen > 0 { view } else { 0 };
-        let mut pane = Pane { wb, sheet, axis, lead, first: lead + frozen, lead_at: 0., first_at: 0., engine_at: 0., scroll: 0., limit: f32::INFINITY };
-        (pane.lead_at, pane.first_at, pane.engine_at) = (pane.edge(lead), pane.edge(lead + frozen), pane.edge(frozen));
+        let (lead_at, first_at) = (pane.edge(lead), pane.edge(lead + frozen));
+        if room <= 0. || first_at - lead_at <= room * MOST_FROZEN {
+            (pane.lead, pane.first, pane.lead_at, pane.first_at) = (lead, lead + frozen, lead_at, first_at);
+        }
         pane.scroll = pane.round(raw, Round::Nearest);
         pane
+    }
+
+    fn body_room(&self) -> f32 {
+        self.room - self.frozen_extent()
     }
 
     fn last(&self) -> u32 {
@@ -177,6 +188,9 @@ impl<'a> Pane<'a> {
             if self.edge(mid) <= target { lo = mid } else { hi = mid - 1 }
         }
         let (below, above) = (self.edge(lo), self.edge(lo + 1));
+        if above - below > self.body_room() {
+            return target - self.first_at;
+        }
         let snapped = match how {
             Round::Nearest if target - below <= above - target => below,
             Round::Up if below >= target => below,
@@ -185,10 +199,15 @@ impl<'a> Pane<'a> {
         snapped - self.first_at
     }
 
-    fn bounded(mut self, room: f32, content: f32, reach: u32) -> Self {
+    fn bounded(mut self, content: f32, reach: u32) -> Self {
         let end = content.max(self.edge(reach + 1));
-        self.limit = self.round(end - self.first_at + self.frozen_extent() - room, Round::Up);
+        self.limit = self.round(end - self.first_at - self.body_room(), Round::Up);
         self
+    }
+
+    fn start(&self, scrolled: u32, view: u32) -> f32 {
+        let at = if self.first > self.lead { scrolled } else { view };
+        (self.edge(at) - self.first_at).max(0.)
     }
 
     pub fn frozen_extent(&self) -> f32 {
@@ -199,13 +218,15 @@ impl<'a> Pane<'a> {
         if index < self.first { at - self.lead_at } else { at - self.first_at + self.frozen_extent() - self.scroll }
     }
 
-    pub fn revealed(&self, index: u32, start: f32, size: f32, room: f32) -> f32 {
+    pub fn revealed(&self, index: u32, start: f32, size: f32) -> f32 {
         if index < self.first {
             return self.scroll;
         }
         let at = start - self.first_at;
-        let room = room - self.frozen_extent();
-        if at < self.scroll {
+        let room = self.body_room();
+        if at <= self.scroll && at + size >= self.scroll + room {
+            self.scroll
+        } else if at < self.scroll {
             at
         } else if at + size > self.scroll + room {
             self.round(at + size - room, Round::Up).min(at)
@@ -217,7 +238,8 @@ impl<'a> Pane<'a> {
     fn pieces(&self, extent: f32) -> Vec<Piece> {
         let end = self.last() + 1;
         if self.first == self.lead {
-            return vec![Piece { view: self.scroll, shift: 0., from: 0., to: f32::INFINITY, tracks: (0, end) }];
+            let view = (self.scroll - self.engine_at).max(0.);
+            return vec![Piece { view, shift: view - self.scroll, from: 0., to: f32::INFINITY, tracks: (0, end) }];
         }
         let split = self.frozen_extent();
         let body = Piece { view: self.first_at - self.engine_at + self.scroll, shift: split - self.engine_at, from: split, to: f32::INFINITY, tracks: (self.first, end) };
@@ -245,8 +267,7 @@ impl Panes<'_> {
     pub fn draw(&self, canvas: &mut Canvas, texts: &mut Vec<CanvasText>, (w, h): (f32, f32), zoom: f32, marks: &Marks) -> Option<GridMeta> {
         let (width, height) = ((w - HEAD_W) / zoom, (h - HEAD_H) / zoom);
         let (across, down) = (self.cols.pieces(width), self.rows.pieces(height));
-        let composite = across.len() > 1 || down.len() > 1;
-        let (mut col_tracks, mut row_tracks, mut single) = (Vec::new(), Vec::new(), None);
+        let (mut col_tracks, mut row_tracks) = (Vec::new(), Vec::new());
         for (ri, r) in down.iter().enumerate() {
             for (ci, c) in across.iter().enumerate() {
                 let viewport = Viewport { x: c.view, y: r.view, width: c.to.min(width) - c.shift, height: r.to.min(height) - r.shift };
@@ -254,10 +275,8 @@ impl Panes<'_> {
                 if zoom != 1. {
                     list = xlsx_render::scaled(list, zoom);
                 }
-                if composite {
-                    let grid = list.grid.clone();
-                    list.commands.retain(|cmd| !engine_divider(cmd, &grid));
-                }
+                let grid = &list.grid;
+                list.commands.retain(|cmd| !engine_divider(cmd, grid));
                 let clip = Rect::new(HEAD_W + c.from * zoom, HEAD_H + r.from * zoom, (c.to.min(width) - c.from) * zoom, (r.to.min(height) - r.from) * zoom);
                 paint(canvas, texts, &list.commands, (HEAD_W + c.shift * zoom, HEAD_H + r.shift * zoom), clip);
                 self.mark(canvas, c, r, clip, zoom, marks);
@@ -267,11 +286,7 @@ impl Panes<'_> {
                 if ci == 0 {
                     row_tracks.extend(visible(rows(&list.grid), r, zoom));
                 }
-                single = Some(list.grid);
             }
-        }
-        if !composite {
-            return single;
         }
         let stroke = |canvas: &mut Canvas, from: (f32, f32), to: (f32, f32)| {
             if let Ok(line) = Path::line(Point::new(from.0, from.1), Point::new(to.0, to.1)) {
@@ -368,8 +383,8 @@ impl App {
         let s = self.selection.get();
         let reach = |at: u32, to: u32, last: u32| if to == last { at } else { at.max(to) };
         Some(Panes {
-            cols: Pane::new(&doc.wb, sheet, Axis::Cols, view.col, info.frozen_cols, x).bounded(room_x / zoom, info.content_width, reach(s.cell.1, s.extent.1, LAST_COL)),
-            rows: Pane::new(&doc.wb, sheet, Axis::Rows, view.row, info.frozen_rows, y).bounded(room_y / zoom, info.content_height, reach(s.cell.0, s.extent.0, LAST_ROW)),
+            cols: Pane::new(&doc.wb, sheet, Axis::Cols, view.col, info.frozen_cols, x, room_x / zoom).bounded(info.content_width, reach(s.cell.1, s.extent.1, LAST_COL)),
+            rows: Pane::new(&doc.wb, sheet, Axis::Rows, view.row, info.frozen_rows, y, room_y / zoom).bounded(info.content_height, reach(s.cell.0, s.extent.0, LAST_ROW)),
         })
     }
 
@@ -382,14 +397,10 @@ impl App {
         let start = {
             let doc = self.doc.borrow();
             doc.as_ref().and_then(|doc| {
-                let sheet = self.sheet_id();
-                let info = doc.wb.sheet_info_for(sheet).ok()?;
                 let view = self.sheet_view(doc);
-                let at = doc.wb.model().sheets.get(sheet.0 as usize)?.freeze_pane.map_or(view, |pane| pane.top_left);
-                let cell = doc.wb.cell_rect(sheet, at).ok()?;
-                let cols = Pane::new(&doc.wb, sheet, Axis::Cols, view.col, info.frozen_cols, 0.);
-                let rows = Pane::new(&doc.wb, sheet, Axis::Rows, view.row, info.frozen_rows, 0.);
-                Some(((cell.x - cols.first_at).max(0.), (cell.y - rows.first_at).max(0.)))
+                let at = doc.wb.model().sheets.get(self.sheet_id().0 as usize)?.freeze_pane.map_or(view, |pane| pane.top_left);
+                let panes = self.panes(doc)?;
+                Some((panes.cols.start(at.col, view.col), panes.rows.start(at.row, view.row)))
             })
         };
         self.scroll.set(start.unwrap_or((0., 0.)));
@@ -420,5 +431,121 @@ mod tests {
             ("xl/worksheets/sheet2.xml", r#"<worksheet><sheetViews><sheetView topLeftCell="C4"/></sheetViews><sheetData/></worksheet>"#),        ]);
         let expected = Views::from([("P&L".to_string(), CellRef::new(0, 1)), ("Wide".to_string(), CellRef::new(3, 2))]);
         assert_eq!(views(&bytes), expected);
+    }
+
+    fn workbook(pane: &str, cols: &str, rows: &str) -> Workbook {
+        let sheet = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0">{pane}</sheetView></sheetViews><cols>{cols}</cols><sheetData>{rows}</sheetData></worksheet>"#
+        );
+        let bytes = package(&[
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+            ("xl/workbook.xml", r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#),
+            ("xl/styles.xml", r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf fontId="0" fillId="0" borderId="0"/><xf fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs></styleSheet>"#),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ]);
+        Workbook::open_recalculated(&bytes, crate::app::options()).unwrap()
+    }
+
+    fn tall_report() -> Workbook {
+        let heights = [16.5, 16.5, 82.5, 78.75, 150., 150., 435., 520., 664., 480., 600., 550.];
+        let rows: String = (1..=74)
+            .map(|r| {
+                let height = heights.get(r - 1).copied().unwrap_or(if r >= 72 { 150. } else { 170. });
+                format!(r#"<row r="{r}" ht="{height}" customHeight="1"><c r="CM{r}" t="inlineStr"><is><t>x</t></is></c></row>"#)
+            })
+            .collect();
+        let cols = r#"<col min="1" max="47" width="28" customWidth="1"/><col min="48" max="91" width="16" customWidth="1"/>"#;
+        workbook(r#"<pane xSplit="47" ySplit="4" topLeftCell="AV5" state="frozen"/>"#, cols, &rows)
+    }
+
+    fn rect(wb: &Workbook, row: u32, col: u32) -> betteroffice_xlsx::Rect {
+        wb.cell_rect(SheetId(0), CellRef::new(row, col)).unwrap()
+    }
+
+    #[test]
+    fn frozen_columns_wider_than_the_window_scroll_with_the_sheet() {
+        let wb = tall_report();
+        let room = 1200.;
+        let cols = Pane::new(&wb, SheetId(0), Axis::Cols, 0, 47, 0., room).bounded(wb.sheet_info_for(SheetId(0)).unwrap().content_width, 0);
+        assert_eq!(cols.frozen_extent(), 0.);
+        let cm = rect(&wb, 0, 90);
+        assert!(cols.limit + room >= cm.x + cm.w, "CM can be scrolled into view");
+        let shown = Pane::new(&wb, SheetId(0), Axis::Cols, 0, 47, cols.revealed(90, cm.x, cm.w), room);
+        let left = shown.on_screen(90, cm.x);
+        assert!(left >= 0. && left + cm.w <= room, "revealing CM shows all of it");
+        let ba = rect(&wb, 0, 52).x;
+        assert_eq!(Pane::new(&wb, SheetId(0), Axis::Cols, 0, 47, ba + 5., room).scroll, ba);
+        let panes = Panes { cols: shown, rows: Pane::new(&wb, SheetId(0), Axis::Rows, 0, 4, 0., 600.) };
+        let marks = Marks { rows: (0, 0), cols: (0, 0), range: false, active: None, color: rgb(0) };
+        let grid = panes.draw(&mut Canvas::new(), &mut Vec::new(), (room + HEAD_W, 600. + HEAD_H), 1., &marks).unwrap();
+        let on_screen: Vec<u32> = super::super::geometry::columns(&grid).map(|t| t.index).collect();
+        assert!(on_screen.contains(&90) && on_screen.iter().all(|&col| col >= 47), "{on_screen:?}");
+    }
+
+    #[test]
+    fn rows_taller_than_the_view_scroll_by_pixels_and_others_snap() {
+        let wb = tall_report();
+        let room = 600.;
+        let at = |raw: f32| Pane::new(&wb, SheetId(0), Axis::Rows, 0, 4, raw, room);
+        let frozen = rect(&wb, 4, 0).y;
+        assert_eq!(at(0.).frozen_extent(), frozen);
+        let row7 = rect(&wb, 6, 0);
+        assert!(row7.h > room - frozen);
+        assert_eq!(at(row7.y - frozen + 100.).scroll, row7.y - frozen + 100.);
+        let row20 = rect(&wb, 19, 0);
+        assert!(row20.h < room - frozen);
+        assert_eq!(at(row20.y - frozen + 10.).scroll, row20.y - frozen);
+        assert_eq!(at(row7.y - frozen + 100.).revealed(7, rect(&wb, 7, 0).y, rect(&wb, 7, 0).h), rect(&wb, 7, 0).y - frozen);
+        assert_eq!(at(row7.y - frozen + 100.).revealed(6, row7.y, row7.h), row7.y - frozen + 100.);
+        let limit = at(0.).bounded(wb.sheet_info_for(SheetId(0)).unwrap().content_height, 0).limit;
+        let last = rect(&wb, 73, 0);
+        let bottom = at(limit).on_screen(73, last.y) + last.h;
+        assert!(bottom <= room && bottom > room - last.h, "row 74 ends in view at the limit");
+    }
+
+    #[test]
+    fn a_row_scrolled_under_the_frozen_rows_is_hit_only_where_it_shows() {
+        use super::super::geometry::{rows, track_at};
+        let wb = tall_report();
+        let (w, h) = (1200. + HEAD_W, 600. + HEAD_H);
+        let frozen = rect(&wb, 4, 0).y;
+        let row7 = rect(&wb, 6, 0);
+        let panes = Panes {
+            cols: Pane::new(&wb, SheetId(0), Axis::Cols, 0, 47, 0., w - HEAD_W),
+            rows: Pane::new(&wb, SheetId(0), Axis::Rows, 0, 4, row7.y - frozen + 300., h - HEAD_H),
+        };
+        let marks = Marks { rows: (0, 0), cols: (0, 0), range: false, active: None, color: rgb(0) };
+        let grid = panes.draw(&mut Canvas::new(), &mut Vec::new(), (w, h), 1., &marks).unwrap();
+        let row8_top = frozen + row7.h - 300.;
+        assert_eq!(track_at(rows(&grid), row8_top + 1.).map(|t| t.index), Some(7));
+        assert_eq!(track_at(rows(&grid), row8_top - 1.).map(|t| t.index), Some(6));
+        assert_eq!(track_at(rows(&grid), frozen - 1.).map(|t| t.index), Some(3));
+    }
+
+    #[test]
+    fn wrapped_text_draws_only_the_lines_that_fit_in_its_cell() {
+        let wb = workbook("", "", r#"<row r="1" ht="20" customHeight="1"><c r="A1" s="1" t="inlineStr"><is><t>first
+second
+third</t></is></c></row>"#);
+        let panes = Panes {
+            cols: Pane::new(&wb, SheetId(0), Axis::Cols, 0, 0, 0., 800.),
+            rows: Pane::new(&wb, SheetId(0), Axis::Rows, 0, 0, 0., 400.),
+        };
+        let marks = Marks { rows: (0, 0), cols: (0, 0), range: false, active: None, color: rgb(0) };
+        let mut texts = Vec::new();
+        panes.draw(&mut Canvas::new(), &mut texts, (800. + HEAD_W, 400. + HEAD_H), 1., &marks).unwrap();
+        let drawn: Vec<&str> = texts.iter().map(|t| &*t.text).collect();
+        assert_eq!(drawn, ["first"]);
+    }
+
+    #[test]
+    fn a_frozen_column_that_fits_stays_frozen_and_snaps() {
+        let wb = workbook(r#"<pane xSplit="1" topLeftCell="B1" state="frozen"/>"#, "", r#"<row r="1"><c r="Z1" t="inlineStr"><is><t>x</t></is></c></row>"#);
+        let (b, c) = (rect(&wb, 0, 1), rect(&wb, 0, 2));
+        let cols = Pane::new(&wb, SheetId(0), Axis::Cols, 0, 1, c.x - b.x - 5., 800.);
+        assert_eq!(cols.frozen_extent(), b.x);
+        assert_eq!(cols.scroll, c.x - b.x);
     }
 }
