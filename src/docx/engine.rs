@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
 use docx_edit::{
-    EditCtx, EditingDoc, EngineSession, FormatPolicy, GeometryRead, Loc, SegmentContent,
-    StoryRange,
+    DocUndoManager, EditCtx, EditingDoc, EngineSession, FormatPolicy, GeometryRead, Loc,
+    SegmentContent, StoryRange,
 };
 use docx_layout::display_list::{DisplayList, DisplayPage, GlyphRunPrimitive, Primitive};
 use docx_layout::hit::{self, CaretRect, HitRegion, RangeRect, VerticalDirection};
@@ -28,6 +28,14 @@ pub struct Engine {
     mirror: Option<Mirror>,
     patch: Option<Patch>,
     edits: Vec<Edit>,
+    history: DocUndoManager,
+    change: Option<Change>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Change {
+    Edited,
+    Stepped,
 }
 
 enum Edit {
@@ -126,6 +134,7 @@ impl Engine {
         engine.set_display_window(Some(0..FIRST_PAGES));
         engine.build_display_list_frame(&extras.to_string(), 0)?;
         let layout = snapshot(&engine)?;
+        let history = engine.doc().undo_manager();
         Ok(Self {
             engine,
             measurement,
@@ -134,6 +143,8 @@ impl Engine {
             mirror: None,
             patch: None,
             edits: Vec::new(),
+            history,
+            change: None,
         })
     }
 
@@ -159,6 +170,7 @@ impl Engine {
     }
 
     pub fn insert(&mut self, at: &Loc, text: &str) -> Result<(), String> {
+        self.change = Some(Change::Edited);
         let fast = at.story == BODY
             && !text.is_empty()
             && !text.chars().any(char::is_control)
@@ -181,6 +193,7 @@ impl Engine {
         if from.story != to.story || (from.para == to.para && from.offset >= to.offset) {
             return Err("delete needs a forward range in one story".to_owned());
         }
+        self.change = Some(Change::Edited);
         if from.story == BODY && from.para == to.para && self.prepare_patch(&from.para) {
             let start = self.layout.outline.pos(from).ok_or("no such position")?;
             let end = self.layout.outline.pos(to).ok_or("no such position")?;
@@ -199,6 +212,7 @@ impl Engine {
         if self.edits.is_empty() {
             return Ok(());
         }
+        self.history.add_undo_barrier();
         let doc = self.engine.doc();
         let ctx = EditCtx::local("", "");
         for edit in self.edits.drain(..) {
@@ -215,6 +229,38 @@ impl Engine {
             }
             .map_err(|e| e.to_string())?;
         }
+        self.relayout()
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    pub fn undo(&mut self, redo: bool) -> Result<bool, String> {
+        self.flush()?;
+        let stepped = if redo {
+            self.history.redo()
+        } else {
+            self.history.undo()
+        };
+        if !stepped {
+            return Ok(false);
+        }
+        self.history.add_undo_barrier();
+        self.change = Some(Change::Stepped);
+        self.relayout()?;
+        Ok(true)
+    }
+
+    pub fn depth(&self) -> usize {
+        self.history.undo_depth() + usize::from(self.has_pending())
+    }
+
+    pub fn take_change(&mut self) -> Option<Change> {
+        self.change.take()
+    }
+
+    fn relayout(&mut self) -> Result<(), String> {
         let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
         self.engine.apply_and_layout(BODY, epoch)?;
         self.layout = snapshot(&self.engine)?;
@@ -1013,7 +1059,7 @@ mod tests {
     use docx_layout::display_list::{DisplayPage, Primitive};
     use docx_layout::hit::VerticalDirection;
 
-    use super::Engine;
+    use super::{Change, Engine};
 
     const WORDS: [&str; 12] = [
         "lorem", "ipsum", "dolor", "sit", "amet", "magna", "aliqua", "enim", "minim", "veniam",
@@ -1222,6 +1268,34 @@ mod tests {
                 .page_index,
             1
         );
+    }
+
+    #[test]
+    fn undo_steps_back_through_each_edit_to_the_opened_text_and_redo_returns() {
+        let mut engine = Engine::open(&docx(&[vec!["First".to_owned(), "Second".to_owned()]])).unwrap();
+        let shown = |engine: &Engine| (shown_text(engine, 1), shown_text(engine, 2));
+        assert_eq!(engine.depth(), 0);
+
+        type_text(&mut engine, &at(1, 5), " typed");
+        assert_eq!(engine.take_change(), Some(Change::Edited));
+        assert_eq!(engine.depth(), 1);
+        engine.flush().unwrap();
+        engine.delete(&at(1, 3), &at(2, 2)).unwrap();
+        assert_eq!(engine.depth(), 2);
+        assert_eq!(shown(&engine), ("Fircond".to_owned(), String::new()));
+
+        assert!(engine.undo(false).unwrap());
+        assert_eq!(engine.take_change(), Some(Change::Stepped));
+        assert_eq!(shown(&engine), ("First typed".to_owned(), "Second".to_owned()));
+        assert_eq!(engine.depth(), 1);
+        assert!(engine.undo(false).unwrap());
+        assert_eq!(shown(&engine), ("First".to_owned(), "Second".to_owned()));
+        assert_eq!(engine.depth(), 0);
+        assert!(!engine.undo(false).unwrap());
+
+        assert!(engine.undo(true).unwrap());
+        assert_eq!(shown(&engine), ("First typed".to_owned(), "Second".to_owned()));
+        assert_eq!(engine.depth(), 1);
     }
 
     #[test]

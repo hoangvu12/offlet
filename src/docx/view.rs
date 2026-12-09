@@ -13,6 +13,7 @@ use zgx::scene::{Color, Rect};
 use zgx::style::ObjectFit;
 use zgx::theme::Themes;
 
+use super::engine::Change;
 use super::host::{Host, Update};
 use super::pages::{self, Pages};
 use super::render::{Job, Renderer, Rendered};
@@ -148,7 +149,12 @@ fn absorb_pages(app: &App) {
     loop {
         let Some(update) = pages.borrow().host().try_next() else { break };
         match update {
-            Ok(update) => pages.borrow_mut().absorb(update),
+            Ok(update) => {
+                let change = pages.borrow_mut().absorb(update);
+                if let Some(change) = change {
+                    app.edited(change == Change::Stepped);
+                }
+            }
             Err(error) => {
                 app.notice.set(Some(format!("Couldn't lay out the document: {error}")));
             }
