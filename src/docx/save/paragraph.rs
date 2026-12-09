@@ -481,18 +481,26 @@ fn new_content(item: &Item, attrs: &Attrs) -> Result<Piece, String> {
     })
 }
 
+const EMU_PER_PIXEL: f64 = 9525.0;
+
 fn new_image(payload: &Attrs) -> Result<RunContent, String> {
     let src = payload
         .get("src")
         .and_then(Value::as_str)
         .ok_or("an inserted image has no source")?;
-    let number = |key: &str| payload.get(key).and_then(Value::as_f64);
+    let emu = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_f64)
+            .map(|pixels| (pixels * EMU_PER_PIXEL).round())
+            .ok_or(format!("an inserted image has no {key}"))
+    };
     let mut image = json!({
         "type": "image",
+        "rId": "",
         "src": src,
-        "width": number("width").ok_or("an inserted image has no width")?,
-        "height": number("height").ok_or("an inserted image has no height")?,
-        "displayMode": "inline",
+        "size": {"width": emu("width")?, "height": emu("height")?},
+        "wrap": {"type": "inline"},
     });
     for key in ["alt", "title"] {
         if let Some(value) = payload.get(key).filter(|value| !value.is_null()) {

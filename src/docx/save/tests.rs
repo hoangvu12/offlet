@@ -2,15 +2,16 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 use docx_edit::{
-    ColorPatch, EditCtx, EditingDoc, FontFamilyPatch, FormatPolicy, InlineFormatDelta, ListKind,
-    Loc, ParaAttrDelta, ParaSelector, Patch, Position, RawOp, SimpleFormat, StoryRange,
-    StyleResolver, UnderlinePatch,
+    ChangeTarget, ColorPatch, EditCtx, EditingDoc, FontFamilyPatch, FormatPolicy,
+    InlineFormatDelta, ListKind, Loc, ParaAttrDelta, ParaSelector, Patch, Position, RawOp,
+    SimpleFormat, StoryRange, StyleResolver, UnderlinePatch,
 };
 use serde_json::{Value, json};
 use yrs::Any;
 
 use super::fixture::{
-    self, Body, CELL, COMMENTED, HEADING, INLINE, LAST, LIST_ONE, LIST_TWO, PLAIN, RUNS, SPACED,
+    self, Body, CELL, COMMENTED, ENDNOTE, FIELDS, FOOTER, FOOTNOTE, HEADER, HEADING, INLINE, LAST,
+    LIST_ONE, LIST_TWO, NOTES, PICTURE, PLAIN, PLAIN_TEXT, RUNS, SPACED, TRACKED,
 };
 
 const TABLE_BEFORE_PLAIN: u32 = 1;
@@ -86,6 +87,14 @@ fn save_keeping_rest(original: &[u8], doc: &EditingDoc, touched: &[&str]) -> Vec
         let Some(now) = after.get(name) else {
             panic!("the save lost {name}");
         };
+        if name.ends_with(".rels") || name == "[Content_Types].xml" {
+            let now = String::from_utf8_lossy(now);
+            for entry in String::from_utf8_lossy(data).split('<').skip(2) {
+                let entry = format!("<{entry}");
+                assert!(now.contains(&entry), "{name} lost {entry}:\n{now}");
+            }
+            continue;
+        }
         if now == data || !name.ends_with(".xml") {
             assert!(
                 now == data,
@@ -725,7 +734,307 @@ fn underline_a_style_gives_is_turned_off_explicitly(body: Body) {
     );
 }
 
+fn range_in(doc: &EditingDoc, story: &str, para: &str, from: u32, to: u32) -> StoryRange {
+    let start = at(doc, story, para, from);
+    StoryRange::new(story, start.index, start.index + (to - from))
+}
+
+fn pieces(paragraph: &Value) -> Vec<String> {
+    fn inner(nodes: &Value) -> String {
+        let mut out = Vec::new();
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .for_each(|node| collect(node, &mut out));
+        out.concat()
+    }
+    fn collect(node: &Value, out: &mut Vec<String>) {
+        match node["type"].as_str() {
+            Some("text") => out.push(node["text"].as_str().unwrap().to_owned()),
+            Some("run") => node["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .for_each(|content| collect(content, out)),
+            Some("hyperlink") => out.push(format!(
+                "link {} {}",
+                node["href"].as_str().unwrap(),
+                inner(&node["children"])
+            )),
+            Some(kind @ ("insertion" | "deletion")) => out.push(format!(
+                "{kind} {} {}",
+                node["info"]["author"].as_str().unwrap(),
+                inner(&node["content"])
+            )),
+            Some("complexField" | "simpleField") => out.push(format!(
+                "field {}",
+                node["instruction"].as_str().unwrap().trim()
+            )),
+            Some("drawing") => out.push(format!("image {}", node["image"]["src"])),
+            Some(kind @ ("footnoteRef" | "endnoteRef")) => {
+                out.push(format!("{kind} {}", node["id"]))
+            }
+            Some(kind) => out.push(kind.to_owned()),
+            None => {}
+        }
+    }
+    let mut out = Vec::new();
+    paragraph["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .for_each(|node| collect(node, &mut out));
+    out
+}
+
+fn part_text(saved: &[u8], part: &str, id: &str) -> String {
+    let xml = String::from_utf8(entries(saved).remove(part).unwrap()).unwrap();
+    let span = paragraph_spans(&xml)
+        .into_iter()
+        .find(|span| para_id(span) == Some(id))
+        .unwrap_or_else(|| panic!("no paragraph {id} in {part}"))
+        .to_owned();
+    span.split("<w:t")
+        .skip(1)
+        .filter_map(|rest| {
+            let open = rest.find('>')?;
+            let attributes = &rest[..open];
+            if attributes.ends_with('/') || attributes.starts_with(|c: char| c.is_alphabetic()) {
+                return None;
+            }
+            let close = rest.find("</w:t>")?;
+            Some(rest[open + 1..close].to_owned())
+        })
+        .collect()
+}
+
+fn a_link_set_on_text_is_saved_as_a_hyperlink(body: Body) {
+    let (original, doc) = opened(body);
+    let link = std::collections::HashMap::from([(
+        "href".to_owned(),
+        Any::from("https://offlet.example/"),
+    )]);
+    doc.set_hyperlink(
+        &ctx(),
+        word_range(&doc, RUNS, 22, 25),
+        Some(Any::from(link)),
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let pieces = pieces(&paragraph(&reopened(&saved), RUNS));
+    assert!(
+        pieces.contains(&"link https://offlet.example/ end".to_owned()),
+        "{pieces:?}"
+    );
+}
+
+fn a_removed_link_leaves_its_text_plain(body: Body) {
+    let (original, doc) = opened(body);
+    doc.set_hyperlink(&ctx(), word_range(&doc, INLINE, 24, 28), None)
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[INLINE]);
+    let pieces = pieces(&paragraph(&reopened(&saved), INLINE));
+    assert_eq!(
+        pieces[5..],
+        ["marked ", "bookmarkEnd", "link", " tail"].map(str::to_owned)
+    );
+}
+
+fn a_typed_tab_and_line_break_are_saved(body: Body) {
+    let (original, doc) = opened(body);
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body", RUNS, 2),
+        "\t",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    doc.insert_hard_break(&ctx(), at(&doc, "body", RUNS, 7))
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let pieces = pieces(&paragraph(&reopened(&saved), RUNS));
+    assert_eq!(
+        pieces[..5],
+        ["Al", "tab", "pha ", "break", "bold"].map(str::to_owned),
+        "{pieces:?}"
+    );
+}
+
+fn text_typed_beside_fields_pictures_and_note_marks_keeps_them(body: Body) {
+    let (original, doc) = opened(body);
+    for para in [FIELDS, PICTURE, NOTES] {
+        doc.insert_text(
+            &ctx(),
+            at(&doc, "body", para, 0),
+            "New ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    }
+    let saved = save_keeping_rest(&original, &doc, &[FIELDS, PICTURE, NOTES]);
+    let (before, after) = (reopened(&original), reopened(&saved));
+    for para in [FIELDS, PICTURE, NOTES] {
+        let mut expected = pieces(&paragraph(&before, para));
+        expected[0] = format!("New {}", expected[0]);
+        assert_eq!(pieces(&paragraph(&after, para)), expected, "{para}");
+    }
+}
+
+fn text_typed_in_headers_footers_and_notes_is_saved(body: Body) {
+    let (original, doc) = opened(body);
+    for (story, para, offset) in [
+        ("hf:rIdHeader", HEADER, 0),
+        ("hf:rIdFooter", FOOTER, 0),
+        ("fn:1", FOOTNOTE, 0),
+        ("en:1", ENDNOTE, 0),
+    ] {
+        doc.insert_text(
+            &ctx(),
+            at(&doc, story, para, offset),
+            "New",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    }
+    let saved = save_keeping_rest(&original, &doc, &[HEADER, FOOTER, FOOTNOTE, ENDNOTE]);
+    assert_eq!(
+        part_text(&saved, "word/header1.xml", HEADER),
+        "NewHeader text"
+    );
+    assert_eq!(
+        part_text(&saved, "word/footer1.xml", FOOTER),
+        "NewFooter page 1"
+    );
+    assert_eq!(
+        part_text(&saved, "word/footnotes.xml", FOOTNOTE),
+        "New The footnote."
+    );
+    assert_eq!(
+        part_text(&saved, "word/endnotes.xml", ENDNOTE),
+        "New The endnote."
+    );
+}
+
+fn text_typed_with_track_changes_is_saved_as_an_insertion(body: Body) {
+    let (original, doc) = opened(body);
+    doc.insert_text(
+        &ctx().suggesting(),
+        at(&doc, "body", PLAIN, TABLE_BEFORE_PLAIN),
+        "Tracked ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[PLAIN]);
+    let pieces = pieces(&paragraph(&reopened(&saved), PLAIN));
+    assert_eq!(
+        pieces,
+        ["insertion Offlet Tracked ", PLAIN_TEXT].map(str::to_owned)
+    );
+}
+
+fn text_deleted_with_track_changes_is_saved_as_a_deletion(body: Body) {
+    let (original, doc) = opened(body);
+    doc.delete_range(
+        &ctx().suggesting(),
+        range_in(
+            &doc,
+            "body",
+            PLAIN,
+            TABLE_BEFORE_PLAIN,
+            TABLE_BEFORE_PLAIN + 2,
+        ),
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[PLAIN]);
+    let pieces = pieces(&paragraph(&reopened(&saved), PLAIN));
+    assert_eq!(
+        pieces,
+        ["deletion Offlet A ", &PLAIN_TEXT[2..]].map(str::to_owned)
+    );
+}
+
+fn accepted_and_rejected_changes_are_saved_resolved(body: Body) {
+    for (accept, expected) in [(true, "Kept added tail"), (false, "Kept gone tail")] {
+        let (original, doc) = opened(body);
+        let target = ChangeTarget::Range(range_in(&doc, "body", TRACKED, 0, 20));
+        if accept {
+            doc.accept_change(&ctx(), &target).unwrap();
+        } else {
+            doc.reject_change(&ctx(), &target).unwrap();
+        }
+        let saved = save_keeping_rest(&original, &doc, &[TRACKED]);
+        assert_eq!(
+            pieces(&paragraph(&reopened(&saved), TRACKED)).concat(),
+            expected
+        );
+    }
+}
+
+fn an_inserted_image_is_saved_with_its_picture(body: Body) {
+    let (original, doc) = opened(body);
+    let picture = paragraph(&reopened(&original), PICTURE);
+    let src = picture["content"][1]["content"][0]["image"]["src"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    doc.insert_embed(
+        &ctx(),
+        at(&doc, "body", RUNS, 2),
+        "image",
+        vec![
+            ("src".to_owned(), Any::from(src.clone())),
+            ("width".to_owned(), Any::from(20.0)),
+            ("height".to_owned(), Any::from(20.0)),
+        ],
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let pieces = pieces(&paragraph(&reopened(&saved), RUNS));
+    assert_eq!(
+        pieces[..3],
+        [
+            "Al".to_owned(),
+            format!("image {:?}", src),
+            "pha ".to_owned()
+        ]
+    );
+}
+
+fn a_paragraph_on_a_list_the_editor_created_is_refused(body: Body) {
+    let (original, doc) = opened(body);
+    let attrs = doc
+        .ensure_list_definition(&ctx(), "body", PLAIN, ListKind::Bullet)
+        .unwrap();
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &select(PLAIN),
+        &ParaAttrDelta {
+            other: attrs
+                .into_iter()
+                .map(|(key, value)| (key, Some(value)))
+                .collect(),
+            ..ParaAttrDelta::default()
+        },
+    )
+    .unwrap();
+    let error = super::save(&doc, &original)
+        .err()
+        .expect("a save that would put the paragraph on another list is refused");
+    assert!(error.contains(docx_edit::LIST_DEF), "{error}");
+}
+
 on_both_bodies! {
+    a_paragraph_on_a_list_the_editor_created_is_refused,
+    an_inserted_image_is_saved_with_its_picture,
+    a_link_set_on_text_is_saved_as_a_hyperlink,
+    a_removed_link_leaves_its_text_plain,
+    a_typed_tab_and_line_break_are_saved,
+    text_typed_beside_fields_pictures_and_note_marks_keeps_them,
+    text_typed_in_headers_footers_and_notes_is_saved,
+    text_typed_with_track_changes_is_saved_as_an_insertion,
+    text_deleted_with_track_changes_is_saved_as_a_deletion,
+    accepted_and_rejected_changes_are_saved_resolved,
     text_typed_at_the_start_of_a_paragraph_joins_its_first_run,
     underline_a_style_gives_is_turned_off_explicitly,
     a_save_without_edits_is_the_source_package,
