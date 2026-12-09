@@ -2,25 +2,30 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
-use docx_edit::{EditCtx, EngineSession, FormatPolicy, GeometryRead, Loc, StoryRange};
-use docx_layout::display_list::{DisplayList, DisplayPage, Primitive};
+use docx_edit::{
+    EditCtx, EditingDoc, EngineSession, FormatPolicy, GeometryRead, Loc, SegmentContent,
+    StoryRange,
+};
+use docx_layout::display_list::{DisplayList, DisplayPage, GlyphRunPrimitive, Primitive};
 use docx_layout::hit::{self, CaretRect, HitRegion, RangeRect, VerticalDirection};
 use docx_layout::measure_blocks::{FontRequirement, MeasurementConfig, measure_block};
 use docx_layout::types::{BlockExtent, LayoutBlock, MeasuredBlock};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use unicode_segmentation::UnicodeSegmentation;
 
 const BODY: &str = "body";
 const POSITION_KEYS: [&str; 4] = ["pmStart", "pmEnd", "docStart", "docEnd"];
+const OBJECT: u16 = 0xFFFC;
+const FIRST_PAGES: usize = 3;
 
 pub struct Engine {
     engine: EngineSession,
     measurement: MeasurementConfig,
     chains: BTreeMap<String, Vec<u32>>,
-    list: DisplayList,
-    outline: Outline,
-    mirror: Mirror,
+    layout: Layout,
+    mirror: Option<Mirror>,
     patch: Option<Patch>,
     edits: Vec<Edit>,
 }
@@ -69,15 +74,24 @@ struct Head {
     para_id: Option<String>,
 }
 
+#[derive(Clone)]
 struct Paragraph {
     story: String,
     para: String,
+    text: Vec<u16>,
     start: u64,
     length: u64,
     controls: Vec<[u64; 2]>,
 }
 
+#[derive(Clone)]
 struct Outline(Vec<Paragraph>);
+
+#[derive(Clone)]
+pub struct Layout {
+    list: DisplayList,
+    outline: Outline,
+}
 
 impl Engine {
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
@@ -109,26 +123,39 @@ impl Engine {
             extras["headersFooters"] =
                 serde_json::from_str(&headers_footers).map_err(|e| e.to_string())?;
         }
+        engine.set_display_window(Some(0..FIRST_PAGES));
         engine.build_display_list_frame(&extras.to_string(), 0)?;
-        let (list, outline, mirror) = snapshot(&engine)?;
+        let layout = snapshot(&engine)?;
         Ok(Self {
             engine,
             measurement,
             chains,
-            list,
-            outline,
-            mirror,
+            layout,
+            mirror: None,
             patch: None,
             edits: Vec::new(),
         })
     }
 
-    pub fn page_count(&self) -> usize {
-        self.list.pages.len()
+    pub fn layout(&self) -> &Layout {
+        &self.layout
     }
 
-    pub fn page(&self, index: usize) -> Option<&DisplayPage> {
-        self.list.pages.get(index)
+    pub fn build_rest(&mut self) -> Result<bool, String> {
+        let unbuilt: Vec<usize> = (0..self.layout.list.pages.len())
+            .filter(|&page| self.layout.list.pages[page].unbuilt)
+            .collect();
+        if unbuilt.is_empty() {
+            return Ok(false);
+        }
+        let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
+        self.engine.build_display_pages_frame(&unbuilt, epoch)?;
+        self.engine.set_display_window(None);
+        self.layout.list = self
+            .engine
+            .with_display_list(Clone::clone)
+            .ok_or("the display list is not built")?;
+        Ok(true)
     }
 
     pub fn insert(&mut self, at: &Loc, text: &str) -> Result<(), String> {
@@ -137,11 +164,11 @@ impl Engine {
             && !text.chars().any(char::is_control)
             && self.prepare_patch(&at.para);
         if fast {
-            let pos = self.outline.pos(at).ok_or("no such position")?;
+            let pos = self.layout.outline.pos(at).ok_or("no such position")?;
             if self.patch_block(|block| insert_into_block(block, pos, text, at.offset == 0)) {
                 let inserted = text.encode_utf16().count() as i64;
                 self.queue_insert(at, text);
-                self.outline.resize(at, inserted);
+                self.layout.outline.splice(at, inserted, 0, text);
                 return self.repaint(inserted).or_else(|_| self.flush());
             }
         }
@@ -155,11 +182,11 @@ impl Engine {
             return Err("delete needs a forward range in one story".to_owned());
         }
         if from.story == BODY && from.para == to.para && self.prepare_patch(&from.para) {
-            let start = self.outline.pos(from).ok_or("no such position")?;
-            let end = self.outline.pos(to).ok_or("no such position")?;
+            let start = self.layout.outline.pos(from).ok_or("no such position")?;
+            let end = self.layout.outline.pos(to).ok_or("no such position")?;
             if self.patch_block(|block| delete_from_block(block, start, end)) {
                 self.edits.push(Edit::Delete(from.clone(), to.clone()));
-                self.outline.resize(from, start - end);
+                self.layout.outline.splice(from, start - end, to.offset - from.offset, "");
                 return self.repaint(start - end).or_else(|_| self.flush());
             }
         }
@@ -190,7 +217,8 @@ impl Engine {
         }
         let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
         self.engine.apply_and_layout(BODY, epoch)?;
-        (self.list, self.outline, self.mirror) = snapshot(&self.engine)?;
+        self.layout = snapshot(&self.engine)?;
+        self.mirror = None;
         self.patch = None;
         Ok(())
     }
@@ -199,35 +227,6 @@ impl Engine {
     pub fn document(&mut self) -> Result<&docx_edit::EditingDoc, String> {
         self.flush()?;
         Ok(self.engine.doc())
-    }
-
-    pub fn hit(&self, page: usize, x: f64, y: f64) -> Option<Loc> {
-        let hit = hit::hit_test_regions(&self.list, page, x, y)?;
-        (hit.region == HitRegion::Body)
-            .then_some(hit.pos)
-            .flatten()
-            .and_then(|pos| self.outline.loc(pos))
-    }
-
-    pub fn caret(&self, at: &Loc) -> Option<CaretRect> {
-        hit::caret_rect(&self.list, self.outline.pos(at)?)
-    }
-
-    pub fn range_rects(&self, from: &Loc, to: &Loc) -> Vec<RangeRect> {
-        match (self.outline.pos(from), self.outline.pos(to)) {
-            (Some(from), Some(to)) => hit::range_rects(&self.list, from, to),
-            _ => Vec::new(),
-        }
-    }
-
-    pub fn vertical_move(
-        &self,
-        at: &Loc,
-        direction: VerticalDirection,
-        goal_x: Option<f64>,
-    ) -> Option<(Loc, f64)> {
-        let moved = hit::vertical_move(&self.list, self.outline.pos(at)?, direction, goal_x)?;
-        Some((self.outline.loc(moved.position)?, moved.goal_x))
     }
 
     fn queue_insert(&mut self, at: &Loc, text: &str) {
@@ -249,14 +248,17 @@ impl Engine {
         if self.flush().is_err() {
             return false;
         }
+        if self.mirror.is_none() {
+            self.mirror = mirror(&self.engine).ok();
+        }
         self.patch = self.start_patch(para);
         self.patch.is_some()
     }
 
     fn start_patch(&self, para: &str) -> Option<Patch> {
-        let key = self.mirror.paragraphs.get(para)?;
-        let mut found = self
-            .mirror
+        let mirror = self.mirror.as_ref()?;
+        let key = mirror.paragraphs.get(para)?;
+        let mut found = mirror
             .pages
             .iter()
             .enumerate()
@@ -277,7 +279,7 @@ impl Engine {
         {
             return None;
         }
-        let entry = &self.mirror.measured[self.mirror.blocks[key]];
+        let entry = &mirror.measured[mirror.blocks[key]];
         let Ok(BlockExtent::Paragraph(extent)) = serde_json::from_str(entry.measure.get()) else {
             return None;
         };
@@ -311,8 +313,9 @@ impl Engine {
 
     fn repaint(&mut self, step: i64) -> Result<(), String> {
         let patch = self.patch.as_mut().ok_or("no patch")?;
+        let mirror = self.mirror.as_ref().ok_or("no mirror")?;
         patch.delta += step;
-        let page = &self.mirror.pages[patch.page];
+        let page = &mirror.pages[patch.page];
         let fragments = page["fragments"]
             .as_array()
             .ok_or("page has no fragments")?;
@@ -341,12 +344,11 @@ impl Engine {
                 fragment["y"] = json!(fragment["y"].as_f64().unwrap_or(0.0) + grown);
                 shift_positions(&mut fragment, patch.delta);
                 let key = block_key(&fragment["blockId"]);
-                let index = *self
-                    .mirror
+                let index = *mirror
                     .blocks
                     .get(&key)
                     .ok_or("fragment has no block")?;
-                let entry = &self.mirror.measured[index];
+                let entry = &mirror.measured[index];
                 let mut block: Value =
                     serde_json::from_str(entry.block.get()).map_err(|e| e.to_string())?;
                 shift_positions(&mut block, patch.delta);
@@ -367,9 +369,9 @@ impl Engine {
         let input = format!(
             r#"{{"measured":[{}],"options":{},"layout":{{"pageSize":{},"pageGap":{},"pages":[{}]}},"fontChains":{}}}"#,
             measured.join(","),
-            self.mirror.options.get(),
-            self.mirror.page_size,
-            self.mirror.page_gap,
+            mirror.options.get(),
+            mirror.page_size,
+            mirror.page_gap,
             shell,
             json!(self.chains),
         );
@@ -382,7 +384,7 @@ impl Engine {
             .primitives;
 
         let para = patch.para.as_str();
-        let shown = &mut self.list.pages[patch.page];
+        let shown = &mut self.layout.list.pages[patch.page];
         let body = shown.watermark_primitive_count.unwrap_or(0);
         let first = shown.primitives[body..]
             .iter()
@@ -400,7 +402,7 @@ impl Engine {
         };
         shift_primitives(&mut shown.primitives[end..], step);
         shown.primitives.splice(first..end, rebuilt);
-        for later in &mut self.list.pages[patch.page + 1..] {
+        for later in &mut self.layout.list.pages[patch.page + 1..] {
             let body = later.watermark_primitive_count.unwrap_or(0);
             shift_primitives(&mut later.primitives[body..], step);
         }
@@ -409,30 +411,34 @@ impl Engine {
     }
 }
 
-fn snapshot(engine: &EngineSession) -> Result<(DisplayList, Outline, Mirror), String> {
+fn snapshot(engine: &EngineSession) -> Result<Layout, String> {
     let list = engine
         .with_display_list(Clone::clone)
         .ok_or("the display list is not built")?;
-    let GeometryRead::Value(stories) = engine.doc().geometry_position_outline(BODY) else {
+    let doc = engine.doc();
+    let GeometryRead::Value(stories) = doc.geometry_position_outline(BODY) else {
         return Err("the position outline is unavailable".to_owned());
     };
-    let mut paragraphs: Vec<Paragraph> = stories
-        .into_iter()
-        .flat_map(|(story, outline)| {
-            outline
-                .paragraphs
-                .into_iter()
-                .map(move |paragraph| Paragraph {
-                    story: story.clone(),
-                    para: paragraph.para_id,
-                    start: outline.content_start + paragraph.display_start,
-                    length: paragraph.length,
-                    controls: paragraph.controls,
-                })
-        })
-        .collect();
+    let mut paragraphs = Vec::new();
+    for (story, outline) in stories {
+        let mut texts = story_texts(doc, &story)?;
+        paragraphs.extend(outline.paragraphs.into_iter().map(|paragraph| Paragraph {
+            story: story.clone(),
+            text: texts.remove(&paragraph.para_id).unwrap_or_default(),
+            para: paragraph.para_id,
+            start: outline.content_start + paragraph.display_start,
+            length: paragraph.length,
+            controls: paragraph.controls,
+        }));
+    }
     paragraphs.sort_by_key(|paragraph| paragraph.start);
+    Ok(Layout {
+        list,
+        outline: Outline(paragraphs),
+    })
+}
 
+fn mirror(engine: &EngineSession) -> Result<Mirror, String> {
     let kernel: Kernel =
         serde_json::from_str(&engine.retained_kernel_inputs_json()?).map_err(|e| e.to_string())?;
     let mut blocks = HashMap::new();
@@ -454,19 +460,229 @@ fn snapshot(engine: &EngineSession) -> Result<(DisplayList, Outline, Mirror), St
     let Value::Array(pages) = layout["pages"].take() else {
         return Err("the layout has no pages".to_owned());
     };
-    Ok((
-        list,
-        Outline(paragraphs),
-        Mirror {
-            measured: kernel.measured,
-            blocks,
-            paragraphs: paragraph_blocks,
-            options: kernel.options,
-            page_size: layout["pageSize"].clone(),
-            page_gap: layout["pageGap"].clone(),
-            pages,
-        },
-    ))
+    Ok(Mirror {
+        measured: kernel.measured,
+        blocks,
+        paragraphs: paragraph_blocks,
+        options: kernel.options,
+        page_size: layout["pageSize"].clone(),
+        page_gap: layout["pageGap"].clone(),
+        pages,
+    })
+}
+
+fn story_texts(doc: &EditingDoc, story: &str) -> Result<HashMap<String, Vec<u16>>, String> {
+    let mut texts = HashMap::new();
+    let mut text = Vec::new();
+    for segment in doc.story_segments(story).map_err(|e| e.to_string())? {
+        match segment.content {
+            SegmentContent::Text(value) => text.extend(value.encode_utf16()),
+            SegmentContent::OtherEmbed { kind, .. } if matches!(&*kind, "table" | "sdt") => {}
+            SegmentContent::OtherEmbed { .. } => text.push(OBJECT),
+            SegmentContent::Pilcrow(properties) => {
+                texts.insert(properties.para_id, std::mem::take(&mut text));
+            }
+        }
+    }
+    Ok(texts)
+}
+
+impl Layout {
+    pub fn pages(&self) -> &[DisplayPage] {
+        &self.list.pages
+    }
+
+    pub fn hit(&self, page: usize, x: f64, y: f64) -> Option<Loc> {
+        let hit = hit::hit_test_regions(&self.list, page, x, y)?;
+        (hit.region == HitRegion::Body)
+            .then_some(hit.pos)
+            .flatten()
+            .and_then(|pos| self.outline.loc(pos))
+    }
+
+    pub fn caret(&self, at: &Loc) -> Option<CaretRect> {
+        hit::caret_rect(&self.list, self.outline.pos(at)?)
+    }
+
+    pub fn caret_after(&self, at: &Loc) -> Option<CaretRect> {
+        let before = Loc {
+            offset: at.offset.checked_sub(1)?,
+            ..at.clone()
+        };
+        let rect = self.range_rects(&before, at).pop()?;
+        Some(CaretRect {
+            page_index: rect.page_index,
+            x: rect.x + rect.width,
+            y: rect.y,
+            height: rect.height,
+        })
+    }
+
+    pub fn range_rects(&self, from: &Loc, to: &Loc) -> Vec<RangeRect> {
+        match (self.outline.pos(from), self.outline.pos(to)) {
+            (Some(from), Some(to)) => hit::range_rects(&self.list, from.min(to), from.max(to)),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn vertical_move(
+        &self,
+        at: &Loc,
+        direction: VerticalDirection,
+        goal_x: Option<f64>,
+    ) -> Option<(Loc, f64)> {
+        let moved = hit::vertical_move(&self.list, self.outline.pos(at)?, direction, goal_x)?;
+        Some((self.outline.loc(moved.position)?, moved.goal_x))
+    }
+
+    pub fn first(&self) -> Option<Loc> {
+        Some(self.outline.0.first()?.loc(0))
+    }
+
+    pub fn last(&self) -> Option<Loc> {
+        let paragraph = self.outline.0.last()?;
+        Some(paragraph.loc(paragraph.text.len() as u64))
+    }
+
+    pub fn step(&self, at: &Loc, forward: bool, by_word: bool) -> Option<Loc> {
+        let index = self.outline.find(at)?;
+        let paragraph = &self.outline.0[index];
+        let text = &paragraph.text;
+        let offset = (at.offset as usize).min(text.len());
+        let moved = match (forward, by_word) {
+            _ if forward && offset == text.len() || !forward && offset == 0 => None,
+            (true, true) => Some(word_end(text, offset)),
+            (true, false) => Some(next_boundary(text, offset)),
+            (false, true) => Some(word_start(text, offset)),
+            (false, false) => Some(previous_boundary(text, offset)),
+        };
+        match moved {
+            Some(offset) => Some(paragraph.loc(offset as u64)),
+            None if forward => Some(self.outline.0.get(index + 1)?.loc(0)),
+            None => {
+                let previous = &self.outline.0[index.checked_sub(1)?];
+                Some(previous.loc(previous.text.len() as u64))
+            }
+        }
+    }
+
+    pub fn line_edge(&self, at: &Loc, upstream: bool, end: bool) -> Option<Loc> {
+        let pos = self.outline.pos(at)?;
+        let caret = if upstream { self.caret_after(at) } else { None }.or_else(|| self.caret(at))?;
+        let page = self.list.pages.get(caret.page_index)?;
+        let runs: Vec<&GlyphRunPrimitive> = page.primitives
+            [page.watermark_primitive_count.unwrap_or(0)..]
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .collect();
+        let baseline = caret.y + caret.height;
+        let distance = |run: &GlyphRunPrimitive| {
+            run.glyphs
+                .first()
+                .map_or(f64::MAX, |glyph| (glyph.y - baseline).abs())
+        };
+        let line = runs
+            .iter()
+            .filter(|run| {
+                run.attrs.doc_start.is_some_and(|start| start <= pos)
+                    && run.attrs.doc_end.is_some_and(|end| pos <= end)
+            })
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .map(|run| (run.attrs.fragment_doc_start, run.attrs.line_index))?;
+        let on_line = runs
+            .iter()
+            .filter(|run| (run.attrs.fragment_doc_start, run.attrs.line_index) == line);
+        let edge = if end {
+            on_line.filter_map(|run| run.attrs.doc_end).max()?
+        } else {
+            on_line.filter_map(|run| run.attrs.doc_start).min()?
+        };
+        self.outline.loc(edge)
+    }
+
+    pub fn order(&self, a: &Loc, b: &Loc) -> std::cmp::Ordering {
+        self.outline.pos(a).cmp(&self.outline.pos(b))
+    }
+
+    pub fn is_paragraph_end(&self, at: &Loc) -> bool {
+        self.outline
+            .find(at)
+            .is_some_and(|index| at.offset as usize >= self.outline.0[index].text.len())
+    }
+}
+
+fn next_boundary(text: &[u16], offset: usize) -> usize {
+    clusters(text)
+        .into_iter()
+        .map(|(start, _)| start)
+        .find(|&start| start > offset)
+        .unwrap_or(text.len())
+}
+
+fn previous_boundary(text: &[u16], offset: usize) -> usize {
+    clusters(text)
+        .into_iter()
+        .map(|(start, _)| start)
+        .take_while(|&start| start < offset)
+        .last()
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Class {
+    Space,
+    Word,
+    Mark,
+}
+
+fn clusters(text: &[u16]) -> Vec<(usize, Class)> {
+    let mut units = 0;
+    String::from_utf16_lossy(text)
+        .graphemes(true)
+        .map(|grapheme| {
+            let start = units;
+            units += grapheme.encode_utf16().count();
+            let class = match grapheme.chars().next() {
+                Some(c) if c.is_whitespace() => Class::Space,
+                Some(c) if c.is_alphanumeric() => Class::Word,
+                _ => Class::Mark,
+            };
+            (start, class)
+        })
+        .collect()
+}
+
+fn word_end(text: &[u16], offset: usize) -> usize {
+    let clusters = clusters(text);
+    let mut at = clusters.partition_point(|(start, _)| *start < offset);
+    let first = clusters.get(at).map(|(_, class)| *class);
+    if first != Some(Class::Space) {
+        while clusters.get(at).is_some_and(|(_, class)| Some(*class) == first) {
+            at += 1;
+        }
+    }
+    while clusters.get(at).is_some_and(|(_, class)| *class == Class::Space) {
+        at += 1;
+    }
+    clusters.get(at).map_or(text.len(), |(start, _)| *start)
+}
+
+fn word_start(text: &[u16], offset: usize) -> usize {
+    let clusters = clusters(text);
+    let mut at = clusters.partition_point(|(start, _)| *start < offset);
+    while at > 0 && clusters[at - 1].1 == Class::Space {
+        at -= 1;
+    }
+    if at > 0 {
+        let last = clusters[at - 1].1;
+        while at > 0 && clusters[at - 1].1 == last {
+            at -= 1;
+        }
+    }
+    clusters.get(at).map_or(text.len(), |(start, _)| *start)
 }
 
 impl Outline {
@@ -510,10 +726,14 @@ impl Outline {
         Some(paragraph.loc(display - extra))
     }
 
-    fn resize(&mut self, loc: &Loc, delta: i64) {
+    fn splice(&mut self, loc: &Loc, delta: i64, removed: u32, inserted: &str) {
         let Some(index) = self.find(loc) else { return };
-        let start = self.0[index].start;
-        self.0[index].length = self.0[index].length.saturating_add_signed(delta);
+        let paragraph = &mut self.0[index];
+        let start = paragraph.start;
+        paragraph.length = paragraph.length.saturating_add_signed(delta);
+        let from = (loc.offset as usize).min(paragraph.text.len());
+        let to = (from + removed as usize).min(paragraph.text.len());
+        paragraph.text.splice(from..to, inserted.encode_utf16());
         for paragraph in &mut self.0 {
             if paragraph.start > start {
                 paragraph.start = paragraph.start.saturating_add_signed(delta);
@@ -540,18 +760,18 @@ fn block_key(id: &Value) -> String {
 }
 
 fn para_id(primitive: &Primitive) -> Option<&str> {
-    attrs(primitive)?.para_id.as_deref()
+    attrs(primitive).para_id.as_deref()
 }
 
-fn attrs(primitive: &Primitive) -> Option<&docx_layout::display_list::DocAttrs> {
+pub fn attrs(primitive: &Primitive) -> &docx_layout::display_list::DocAttrs {
     match primitive {
-        Primitive::Text(p) => Some(&p.attrs),
-        Primitive::GlyphRun(p) => Some(&p.attrs),
-        Primitive::Rect(p) => Some(&p.attrs),
-        Primitive::Line(p) => Some(&p.attrs),
-        Primitive::Image(p) => Some(&p.attrs),
-        Primitive::Shape(p) => Some(&p.attrs),
-        Primitive::Decoration(p) => Some(&p.attrs),
+        Primitive::Text(p) => &p.attrs,
+        Primitive::GlyphRun(p) => &p.attrs,
+        Primitive::Rect(p) => &p.attrs,
+        Primitive::Line(p) => &p.attrs,
+        Primitive::Image(p) => &p.attrs,
+        Primitive::Shape(p) => &p.attrs,
+        Primitive::Decoration(p) => &p.attrs,
     }
 }
 
@@ -789,8 +1009,6 @@ fn font_chains(requirements: &str) -> Result<BTreeMap<String, Vec<u32>>, String>
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use docx_edit::Loc;
     use docx_layout::display_list::{DisplayPage, Primitive};
     use docx_layout::hit::VerticalDirection;
@@ -814,6 +1032,10 @@ mod tests {
     }
 
     fn docx(pages: &[Vec<String>]) -> Vec<u8> {
+        docx_with_ids(pages, true)
+    }
+
+    fn docx_with_ids(pages: &[Vec<String>], ids: bool) -> Vec<u8> {
         let mut body = String::new();
         let mut index = 0;
         for (page, paragraphs) in pages.iter().enumerate() {
@@ -824,33 +1046,17 @@ mod tests {
                 } else {
                     ""
                 };
+                let id = if ids {
+                    format!(r#" w14:paraId="{}""#, para(index))
+                } else {
+                    String::new()
+                };
                 body.push_str(&format!(
-                    r#"<w:p w14:paraId="{}">{break_before}<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#,
-                    para(index)
+                    r#"<w:p{id}>{break_before}<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
                 ));
             }
         }
-        let document = format!(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
-        );
-        let parts = [
-            (
-                "[Content_Types].xml",
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_owned(),
-            ),
-            (
-                "_rels/.rels",
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned(),
-            ),
-            ("word/document.xml", document),
-        ];
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (name, content) in parts {
-            zip.start_file(name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(content.as_bytes()).unwrap();
-        }
-        zip.finish().unwrap().into_inner()
+        crate::docx::sample::docx(&body)
     }
 
     fn at(index: usize, offset: u32) -> Loc {
@@ -863,8 +1069,11 @@ mod tests {
 
     fn shown_text(engine: &Engine, index: usize) -> String {
         let para = para(index);
-        (0..engine.page_count())
-            .flat_map(|page| &engine.page(page).unwrap().primitives)
+        engine
+            .layout()
+            .pages()
+            .iter()
+            .flat_map(|page| &page.primitives)
             .filter_map(|primitive| match primitive {
                 Primitive::GlyphRun(run)
                     if run.attrs.para_id.as_deref() == Some(para.as_str())
@@ -888,9 +1097,7 @@ mod tests {
     }
 
     fn pages(engine: &Engine) -> Vec<DisplayPage> {
-        (0..engine.page_count())
-            .map(|page| engine.page(page).unwrap().clone())
-            .collect()
+        engine.layout().pages().to_vec()
     }
 
     #[test]
@@ -910,16 +1117,14 @@ mod tests {
             shown_text(&engine, 2),
             format!("{}hello{}", &original[..10], &original[10..])
         );
-        let o = engine
-            .page(0)
-            .unwrap()
+        let o = engine.layout().pages()[0]
             .primitives
             .iter()
             .find_map(|primitive| match primitive {
                 Primitive::GlyphRun(run)
                     if run.attrs.para_id.as_deref() == Some(para(2).as_str())
                         && run.text == "o"
-                        && engine.hit(0, run.glyphs[0].x + 1.0, run.glyphs[0].y - 3.0)
+                        && engine.layout().hit(0, run.glyphs[0].x + 1.0, run.glyphs[0].y - 3.0)
                             == Some(at(2, 14)) =>
                 {
                     Some(run.glyphs[0].clone())
@@ -927,14 +1132,14 @@ mod tests {
                 _ => None,
             })
             .expect("the typed o, hit at offset 14");
-        let caret = engine.caret(&at(2, 15)).unwrap();
+        let caret = engine.layout().caret(&at(2, 15)).unwrap();
         assert_eq!(caret.page_index, 0);
         assert!(
             (caret.x - (o.x + o.advance)).abs() < 0.5,
             "caret {caret:?} after {o:?}"
         );
-        let before = engine.caret(&at(2, 10)).unwrap();
-        let rects = engine.range_rects(&at(2, 10), &at(2, 15));
+        let before = engine.layout().caret(&at(2, 10)).unwrap();
+        let rects = engine.layout().range_rects(&at(2, 10), &at(2, 15));
         assert_eq!(rects.len(), 1, "{rects:?}");
         assert!(
             (rects[0].x - before.x).abs() < 0.5
@@ -942,9 +1147,10 @@ mod tests {
             "{rects:?} from {before:?} to {caret:?}"
         );
         let (below, _) = engine
+            .layout()
             .vertical_move(&at(2, 15), VerticalDirection::Down, None)
             .unwrap();
-        let below = engine.caret(&below).unwrap();
+        let below = engine.layout().caret(&below).unwrap();
         assert!(
             below.y > caret.y && (below.x - caret.x).abs() < 10.0,
             "{below:?} under {caret:?}"
@@ -991,7 +1197,7 @@ mod tests {
         let mut engine = Engine::open(&docx(&[paragraphs.clone()])).unwrap();
         let last_on_first_page = (1..=paragraphs.len())
             .rev()
-            .find(|&index| engine.caret(&at(index, 0)).unwrap().page_index == 0)
+            .find(|&index| engine.layout().caret(&at(index, 0)).unwrap().page_index == 0)
             .unwrap();
         let end = paragraphs[last_on_first_page - 1].len() as u32;
         let typed = " sed do eiusmod tempor incididunt ut labore".repeat(8);
@@ -1004,15 +1210,75 @@ mod tests {
             format!("{}{typed}", paragraphs[last_on_first_page - 1])
         );
         let caret = engine
+            .layout()
             .caret(&at(last_on_first_page, end + typed.len() as u32))
             .unwrap();
         assert_eq!(caret.page_index, 1, "the typed end flowed onto page 2");
         assert_eq!(
             engine
+                .layout()
                 .caret(&at(last_on_first_page + 1, 0))
                 .unwrap()
                 .page_index,
             1
         );
+    }
+
+    #[test]
+    fn home_and_end_stay_on_the_caret_line() {
+        let engine = Engine::open(&docx_with_ids(&[vec![sentence(3, 60)]], false)).unwrap();
+        let layout = engine.layout();
+        let at = |offset| Loc {
+            offset,
+            ..layout.first().unwrap()
+        };
+        let middle = at(120);
+        let line = layout.caret(&middle).unwrap().y;
+
+        let home = layout.line_edge(&middle, false, false).unwrap();
+        let end = layout.line_edge(&middle, false, true).unwrap();
+
+        assert!(home.offset < 120 && 120 < end.offset, "{home:?} {end:?}");
+        assert_eq!(layout.caret(&home).unwrap().y, line);
+        assert_eq!(layout.caret_after(&end).unwrap().y, line);
+        assert!(layout.caret(&at(home.offset - 1)).unwrap().y < line);
+        assert!(layout.caret(&at(end.offset + 1)).unwrap().y > line);
+        assert_eq!(layout.line_edge(&end, true, false), Some(home));
+    }
+
+    #[test]
+    fn a_paragraph_after_a_table_reaches_its_last_character() {
+        let cell = "<w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc>";
+        let table = format!("<w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr>{cell}</w:tr></w:tbl>");
+        let after = "<w:p><w:r><w:t>After the table</w:t></w:r></w:p>";
+        let engine = Engine::open(&crate::docx::sample::docx(&format!("{table}{after}"))).unwrap();
+        let layout = engine.layout();
+        let last = layout.last().unwrap();
+
+        assert_eq!(last.offset, 15);
+        assert!(layout.caret(&last).is_some());
+        assert_eq!(layout.line_edge(&last, false, false).map(|home| home.offset), Some(0));
+    }
+
+    #[test]
+    fn arrows_step_by_grapheme_and_word_and_cross_paragraphs() {
+        let first = "Cafe\u{301} brave, new world";
+        let engine = Engine::open(&docx(&[vec![first.to_owned(), "Second".to_owned()]])).unwrap();
+        let layout = engine.layout();
+        let end = first.encode_utf16().count() as u32;
+        let step = |at: Loc, forward, word| layout.step(&at, forward, word).unwrap();
+
+        assert_eq!(step(at(1, 0), true, false), at(1, 1));
+        assert_eq!(step(at(1, 3), true, false), at(1, 5));
+        assert_eq!(step(at(1, 5), false, false), at(1, 3));
+        assert_eq!(step(at(1, 0), true, true), at(1, 6));
+        assert_eq!(step(at(1, 6), true, true), at(1, 11));
+        assert_eq!(step(at(1, 11), true, true), at(1, 13));
+        assert_eq!(step(at(1, 15), false, true), at(1, 13));
+        assert_eq!(step(at(1, end), true, false), at(2, 0));
+        assert_eq!(step(at(2, 0), false, true), at(1, end));
+        assert_eq!(layout.step(&at(2, 6), true, false), None);
+        assert_eq!(layout.first(), Some(at(1, 0)));
+        assert_eq!(layout.last(), Some(at(2, 6)));
     }
 }

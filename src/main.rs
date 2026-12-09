@@ -3,9 +3,14 @@
 mod app;
 mod controls;
 mod docx {
-    #[cfg_attr(not(test), expect(dead_code, reason = "the Word engine host for W2, unused until the editor is wired in"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "edits and flushes are unused until typing (W7)"))]
     pub mod engine;
+    pub mod host;
+    pub mod pages;
+    pub mod paint;
     pub mod render;
+    #[cfg(test)]
+    mod sample;
     #[cfg_attr(not(test), expect(dead_code, reason = "the Word save for W2, unused until Save is wired in"))]
     pub mod save;
     pub mod view;

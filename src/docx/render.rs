@@ -91,7 +91,7 @@ fn render(document: &Document, (page, scale): Job) -> Rendered {
     }
 }
 
-fn decode(png_bytes: &[u8]) -> Result<Bitmap, String> {
+pub fn decode(png_bytes: &[u8]) -> Result<Bitmap, String> {
     let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;

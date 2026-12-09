@@ -26,9 +26,7 @@ fn percentile(samples: &[f64], fraction: f64) -> f64 {
 }
 
 fn target(engine: &Engine) -> Loc {
-    let runs: Vec<&GlyphRunPrimitive> = engine
-        .page(PAGE)
-        .unwrap()
+    let runs: Vec<&GlyphRunPrimitive> = engine.layout().pages()[PAGE]
         .primitives
         .iter()
         .filter_map(|primitive| match primitive {
@@ -46,6 +44,7 @@ fn target(engine: &Engine) -> Loc {
     let run = runs[runs.len() / 2];
     let glyph = &run.glyphs[0];
     engine
+        .layout()
         .hit(
             PAGE,
             glyph.x + glyph.advance * 0.25,
@@ -155,7 +154,7 @@ fn main() {
 
     let started = Instant::now();
     let mut engine = Engine::open(&bytes).unwrap();
-    println!("open: {:.0} ms, {} pages", ms(started), engine.page_count());
+    println!("open: {:.0} ms, {} pages", ms(started), engine.layout().pages().len());
 
     let at = target(&engine);
     let samples = type_at(&mut engine, &at, 200);
@@ -175,6 +174,7 @@ fn main() {
         ms(started)
     );
     let caret = engine
+        .layout()
         .caret(&Loc {
             offset: at.offset + 200,
             ..at.clone()
@@ -204,9 +204,9 @@ fn main() {
     let mut engine = Engine::open(&bytes).unwrap();
     let at = target(&engine);
     type_at(&mut engine, &at, 20);
-    let patched = engine.page(PAGE).unwrap().clone();
+    let patched = engine.layout().pages()[PAGE].clone();
     engine.flush().unwrap();
-    let relaid = engine.page(PAGE).unwrap().clone();
+    let relaid = engine.layout().pages()[PAGE].clone();
     let same = patched
         .primitives
         .iter()
