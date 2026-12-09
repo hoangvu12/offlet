@@ -15,7 +15,6 @@ use zgx::theme::Themes;
 use super::render::{Job, Renderer, Rendered};
 use crate::app::{self, App, Page as Screen, Problem};
 use crate::format::Format;
-use crate::recent;
 use crate::theme;
 
 const THUMB: f32 = 0.35;
@@ -99,26 +98,21 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Document, Problem> {
 
 pub fn show(app: &App, document: Document, path: PathBuf) {
     let (wake, mut woken) = zgx::task::latest::<()>();
-    *app.doc.borrow_mut() = None;
-    *app.deck.borrow_mut() = None;
-    *app.reader.borrow_mut() = Some(Reader { renderer: Renderer::start(document, wake), pages: Vec::new(), count: None, asked: Vec::new() });
+    let reader = Reader { renderer: Renderer::start(document, wake), pages: Vec::new(), count: None, asked: Vec::new() };
+    app.install(path, app::Document::Word(reader));
     let absorbing = app.clone();
     app.tasks.spawn(async move {
         while woken.recv().await.is_some() {
             absorb(&absorbing);
         }
     });
-    app.file_name.set(app::file_name(&path));
-    app.recents.set(recent::remember(&path));
     app.scroll.set((0., 0.));
-    app.dirty.set(false);
     app.notice.set(None);
-    app.show_title();
     app.page.set(Screen::Viewer(Format::Docx));
 }
 
 fn absorb(app: &App) {
-    if let Some(reader) = app.reader.borrow_mut().as_mut() {
+    if let Some(reader) = app.reader_mut().as_mut() {
         reader.absorb(&app.notice);
     }
     app.revision.set(app.revision.get().wrapping_add(1));
@@ -133,7 +127,7 @@ fn pixel_scale(app: &App) -> f32 {
 pub fn scroll_by(app: &App, dx: f32, dy: f32) {
     let zoom = app.zoom.get();
     let (vw, vh) = app.viewport.get();
-    let Some((width, height)) = app.reader.borrow().as_ref().map(|r| (r.width(), r.height())) else { return };
+    let Some((width, height)) = app.reader().as_ref().map(|r| (r.width(), r.height())) else { return };
     let (x, y) = app.scroll.get();
     let x = (x + dx / zoom).clamp(0., (width - vw / zoom).max(0.));
     let y = (y + dy / zoom).clamp(0., (height - vh / zoom).max(0.));
@@ -146,7 +140,7 @@ fn page_label(app: &App) -> View {
         app.revision.get();
         let (_, y) = app.scroll.get();
         let middle = y + app.viewport.get().1 / app.zoom.get() / 2.;
-        let reader = app.reader.borrow();
+        let reader = app.reader();
         let Some(reader) = reader.as_ref().filter(|r| !r.pages.is_empty()) else { return String::new() };
         let at = reader.page_at(middle) + 1;
         match reader.count {
@@ -169,7 +163,7 @@ fn pages(app: &App, themes: Rc<Themes>) -> View {
             app.viewport.set((w, h));
             let mut canvas = Canvas::new();
             canvas.fill(Path::rectangle(Rect::new(0., 0., w, h)), rgb(theme::current(&themes).backdrop));
-            let mut reader = app.reader.borrow_mut();
+            let mut reader = app.reader_mut();
             let Some(reader) = reader.as_mut() else { return canvas };
 
             let width = reader.width();

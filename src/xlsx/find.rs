@@ -124,7 +124,7 @@ impl App {
             find.hits.set((Vec::new(), false));
             return;
         }
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return };
         let ids = wb.sheet_ids();
         let request = FindRequest {

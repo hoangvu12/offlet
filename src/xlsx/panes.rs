@@ -389,13 +389,13 @@ impl App {
     }
 
     pub fn snapped_scroll(&self) -> Option<(f32, f32)> {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         self.panes(doc.as_ref()?).map(|panes| (panes.cols.scroll, panes.rows.scroll))
     }
 
     pub fn reset_scroll(&self) {
         let start = {
-            let doc = self.doc.borrow();
+            let doc = self.workbook();
             doc.as_ref().and_then(|doc| {
                 let view = self.sheet_view(doc);
                 let at = doc.wb.model().sheets.get(self.sheet_id().0 as usize)?.freeze_pane.map_or(view, |pane| pane.top_left);

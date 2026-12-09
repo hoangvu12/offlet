@@ -12,14 +12,14 @@ pub enum Freeze {
 
 impl App {
     pub fn frozen(&self) -> bool {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let info = doc.as_ref().and_then(|d| d.wb.sheet_info_for(self.sheet_id()).ok());
         info.is_some_and(|i| i.frozen_rows > 0 || i.frozen_cols > 0)
     }
 
     pub fn freeze(&self, how: Freeze) {
         let (row, col) = self.selection.get().cell;
-        let view = self.doc.borrow().as_ref().map_or(CellRef::new(0, 0), |doc| self.sheet_view(doc));
+        let view = self.workbook().as_ref().map_or(CellRef::new(0, 0), |doc| self.sheet_view(doc));
         let (rows, cols) = match how {
             Freeze::Selection => (row.saturating_sub(view.row), col.saturating_sub(view.col)),
             Freeze::TopRow => (1, 0),

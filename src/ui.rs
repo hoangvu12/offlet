@@ -62,7 +62,7 @@ pub fn icon_button(label: &str, glyph: Icon, size: f32, action: impl FnMut() + '
 fn title_bar(app: &App) -> View {
     let save_visible = {
         let page = app.page.clone();
-        move || (page.get() == Page::Viewer(Format::Xlsx)).then_some(())
+        move || matches!(page.get(), Page::Viewer(format) if format.editable()).then_some(())
     };
     let home = {
         let app = app.clone();
@@ -536,6 +536,7 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
         }
         let pdf = app.page.get() == Page::Viewer(Format::Pdf);
         let document = app.page.get() == Page::Viewer(Format::Docx);
+        let editable = matches!(app.page.get(), Page::Viewer(format) if format.editable());
         let editing = app.editing.get();
         let character = match key {
             Key::Character(c) => c.to_lowercase(),
@@ -548,8 +549,8 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             (_, "=" | "+") if pdf => { app.pdf.set_zoom(step(app.pdf.zoom(), true), None); true }
             (_, "-") if pdf => { app.pdf.set_zoom(step(app.pdf.zoom(), false), None); true }
             (_, "0") if pdf => { app.pdf.set_zoom(1., None); true }
-            (_, "s") if viewer && modifiers.shift => { app.save_as(); true }
-            (_, "s") if viewer => { app.save(); true }
+            (_, "s") if editable && modifiers.shift => { app.save_as(); true }
+            (_, "s") if editable => { app.save(); true }
             (_, "z") if viewer && !editing => { app.undo(false); true }
             (_, "y") if viewer && !editing => { app.undo(true); true }
             (_, "c") if viewer && !editing => { app.copy(); true }

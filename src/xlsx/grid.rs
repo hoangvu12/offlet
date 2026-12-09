@@ -34,7 +34,7 @@ pub fn merge_at(wb: &Workbook, sheet: SheetId, at: CellRef) -> CellRange {
 }
 
 pub fn cell_box(app: &App, row: u32, col: u32) -> Option<(f32, f32, f32, f32)> {
-    let doc = app.doc.borrow();
+    let doc = app.workbook();
     let wb = &doc.as_ref()?.wb;
     let sheet = app.sheet_id();
     let area = merge_at(wb, sheet, CellRef::new(row, col));
@@ -125,7 +125,7 @@ fn pick(app: &App, row: Option<u32>, col: Option<u32>, extend: bool) {
     match (row, col) {
         (Some(r), Some(c)) if extend => app.select(r, c, true),
         (Some(r), Some(c)) => {
-            let anchor = app.doc.borrow().as_ref().map_or(CellRef::new(r, c), |d| merge_at(&d.wb, app.sheet_id(), CellRef::new(r, c)).start);
+            let anchor = app.workbook().as_ref().map_or(CellRef::new(r, c), |d| merge_at(&d.wb, app.sheet_id(), CellRef::new(r, c)).start);
             app.select(anchor.row, anchor.col, false);
         }
         (None, Some(c)) => {
@@ -210,7 +210,7 @@ fn sheet_grid(app: &App, themes: Rc<Themes>, (runtime, snapped): (Runtime, Signa
 
             let mut canvas = Canvas::new();
             canvas.fill(Path::rectangle(Rect::new(0., 0., w, h)), rgb(0xFFFFFF));
-            let doc = app.doc.borrow();
+            let doc = app.workbook();
             let Some(doc) = doc.as_ref() else { return canvas };
             let s = app.selection.get();
             let marks = Marks {

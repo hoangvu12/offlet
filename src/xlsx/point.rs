@@ -193,7 +193,7 @@ impl App {
     pub fn autosum(&self) {
         let (row, col) = self.selection.get().cell;
         let numbers = {
-            let doc = self.doc.borrow();
+            let doc = self.workbook();
             let Some(cells) = doc.as_ref().and_then(|d| d.wb.sheet(self.sheet_id()).ok()) else { return };
             let number = |r: u32, c: u32| matches!(cells.cell(CellRef::new(r, c)).map(|c| &c.value), Some(CellValue::Number { .. }));
             let run = |mut at: (u32, u32), step: Step| {

@@ -15,16 +15,24 @@ impl Format {
 
     pub fn of(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-        Self::ALL.into_iter().find(|format| format.extension() == extension)
+        Self::ALL.into_iter().find(|format| format.extensions().contains(&extension.as_str()))
+    }
+
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Format::Xlsx => &["xlsx"],
+            Format::Docx => &["docx"],
+            Format::Pptx => &["pptx"],
+            Format::Pdf => &["pdf"],
+        }
     }
 
     pub fn extension(self) -> &'static str {
-        match self {
-            Format::Xlsx => "xlsx",
-            Format::Docx => "docx",
-            Format::Pptx => "pptx",
-            Format::Pdf => "pdf",
-        }
+        self.extensions()[0]
+    }
+
+    pub fn editable(self) -> bool {
+        matches!(self, Format::Xlsx)
     }
 
     pub fn kind(self) -> &'static str {
