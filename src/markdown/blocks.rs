@@ -675,8 +675,12 @@ mod tests {
         model.to_markdown().to_string()
     }
 
+    fn block_text(model: &Blocks, at: usize) -> String {
+        model.spans(at).iter().map(|span| span.text.as_str()).collect()
+    }
+
     fn shape(model: &Blocks) -> Vec<(Kind, u8, String)> {
-        model.blocks().iter().enumerate().map(|(at, block)| (block.kind.clone(), block.depth, model.plain(at))).collect()
+        model.blocks().iter().enumerate().map(|(at, block)| (block.kind.clone(), block.depth, block_text(model, at))).collect()
     }
 
     fn reshape(text: &str) -> Vec<(Kind, u8, String)> {
@@ -826,7 +830,7 @@ mod tests {
                     assert_eq!(sources(&removed), expected, "removing {at} from {document:?}");
                 }
 
-                if !is_inline(&before[at].0) || original.plain(at).is_empty() {
+                if !is_inline(&before[at].0) || block_text(&original, at).is_empty() {
                     continue;
                 }
                 let mut model = Blocks::new(document.clone());
@@ -838,7 +842,7 @@ mod tests {
                 for (i, (old, new)) in before.iter().zip(&after).enumerate() {
                     if i == at {
                         assert_eq!((&new.0, new.1), (&old.0, old.1));
-                        assert_eq!(model.plain(at), format!("{} edited", original.plain(at)), "{:?}", model.to_markdown());
+                        assert_eq!(block_text(&model, at), format!("{} edited", block_text(&original, at)), "{:?}", model.to_markdown());
                     } else {
                         assert_eq!(new, old, "editing {at} in {document:?}");
                     }
