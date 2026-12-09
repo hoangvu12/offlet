@@ -195,6 +195,12 @@ impl Engine {
         Ok(())
     }
 
+    /// The document with every edit applied, as a save writes it.
+    pub fn document(&mut self) -> Result<&docx_edit::EditingDoc, String> {
+        self.flush()?;
+        Ok(self.engine.doc())
+    }
+
     pub fn hit(&self, page: usize, x: f64, y: f64) -> Option<Loc> {
         let hit = hit::hit_test_regions(&self.list, page, x, y)?;
         (hit.region == HitRegion::Body)

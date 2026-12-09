@@ -6,6 +6,8 @@ mod docx {
     #[cfg_attr(not(test), expect(dead_code, reason = "the Word engine host for W2, unused until the editor is wired in"))]
     pub mod engine;
     pub mod render;
+    #[cfg_attr(not(test), expect(dead_code, reason = "the Word save for W2, unused until Save is wired in"))]
+    pub mod save;
     pub mod view;
 }
 mod format;

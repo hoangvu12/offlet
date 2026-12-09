@@ -33,6 +33,7 @@ docx-edit = { package = "betteroffice-docx-edit", version = "=0.6.0" }
 docx-layout = { package = "betteroffice-docx-layout", version = "=0.6.0" }
 docx-parse = { package = "betteroffice-docx-parse", version = "=0.6.0" }
 serde = { version = "1", features = ["derive"] }
+yrs = "0.27"
 
 [dev-dependencies]
 ooxml-text = { package = "betteroffice-ooxml-text", version = "=0.6.0" }
