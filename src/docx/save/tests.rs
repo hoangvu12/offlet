@@ -175,9 +175,13 @@ fn the_read_back_check_rejects_a_file_missing_an_edit() {
         FormatPolicy::Inherit,
     )
     .unwrap();
-    let error =
-        super::verify::same_content(&doc, &super::Stories::read(&baseline).unwrap(), &original)
-            .expect_err("the unedited file is rejected");
+    let error = super::verify::same_content(
+        &doc,
+        &super::Stories::read(&baseline).unwrap(),
+        &original,
+        &super::lists::NumIds::new(),
+    )
+    .expect_err("the unedited file is rejected");
     assert!(error.contains("Alpha very bold"), "{error}");
 }
 
@@ -1001,14 +1005,37 @@ fn an_inserted_image_is_saved_with_its_picture(body: Body) {
     );
 }
 
-fn a_paragraph_on_a_list_the_editor_created_is_refused(body: Body) {
-    let (original, doc) = opened(body);
+fn without_numbering(bytes: &[u8]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in entries(bytes) {
+        if name == "word/numbering.xml" {
+            continue;
+        }
+        let data = match name.as_str() {
+            "word/_rels/document.xml.rels" | "[Content_Types].xml" => {
+                let xml = String::from_utf8(data).unwrap();
+                xml.split('<')
+                    .filter(|tag| !tag.contains("numbering"))
+                    .collect::<Vec<_>>()
+                    .join("<")
+                    .into_bytes()
+            }
+            _ => data,
+        };
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, &data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn put_on_a_new_list(doc: &EditingDoc, para: &str, kind: ListKind) {
     let attrs = doc
-        .ensure_list_definition(&ctx(), "body", PLAIN, ListKind::Bullet)
+        .ensure_list_definition(&ctx(), "body", para, kind)
         .unwrap();
     doc.set_paragraph_attrs(
         &ctx(),
-        &select(PLAIN),
+        &select(para),
         &ParaAttrDelta {
             other: attrs
                 .into_iter()
@@ -1018,14 +1045,89 @@ fn a_paragraph_on_a_list_the_editor_created_is_refused(body: Body) {
         },
     )
     .unwrap();
-    let error = super::save(&doc, &original)
-        .err()
-        .expect("a save that would put the paragraph on another list is refused");
-    assert!(error.contains(docx_edit::LIST_DEF), "{error}");
+}
+
+fn list_format(saved: &[u8], para: &str) -> (f64, String) {
+    let paragraph = paragraph(&reopened(saved), para);
+    (
+        paragraph["formatting"]["numPr"]["numId"].as_f64().unwrap(),
+        paragraph["listRendering"]["numFmt"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+}
+
+fn paragraphs_on_new_lists_get_their_own_list_definitions(body: Body) {
+    let (original, doc) = opened(body);
+    put_on_a_new_list(&doc, PLAIN, ListKind::Bullet);
+    put_on_a_new_list(&doc, HEADING, ListKind::Numbered);
+    let saved = save_keeping_rest(&original, &doc, &[PLAIN, HEADING]);
+    let (bullet_list, bullet) = list_format(&saved, PLAIN);
+    let (numbered_list, number) = list_format(&saved, HEADING);
+    assert_eq!(bullet, "bullet");
+    assert_eq!(number, "decimal");
+    assert!(
+        ![1.0, bullet_list].contains(&numbered_list) && bullet_list != 1.0,
+        "{bullet_list} {numbered_list}"
+    );
+    assert_eq!(list_format(&saved, LIST_ONE), (1.0, "decimal".to_owned()));
+    let numbering =
+        String::from_utf8(entries(&saved).remove("word/numbering.xml").unwrap()).unwrap();
+    let source =
+        String::from_utf8(entries(&original).remove("word/numbering.xml").unwrap()).unwrap();
+    let source_list =
+        &source[source.find("<w:abstractNum ").unwrap()..source.find("</w:abstractNum>").unwrap()];
+    assert!(numbering.contains(source_list), "{numbering}");
+    let bullet_list = numbering
+        .split("<w:abstractNum ")
+        .find(|definition| definition.contains(r#"w:val="bullet""#))
+        .unwrap();
+    let bullet_level = &bullet_list[..bullet_list.find("</w:lvl>").unwrap()];
+    assert!(
+        bullet_level.contains(r#"w:ascii="Symbol""#),
+        "{bullet_level}"
+    );
+}
+
+#[test]
+fn a_new_list_in_a_file_without_numbering_adds_the_numbering_part() {
+    let original = without_numbering(&fixture::docx(Body::Spliced));
+    let doc = EditingDoc::new(1);
+    docx_edit::seed_from_docx(&doc, &original).unwrap();
+    put_on_a_new_list(&doc, PLAIN, ListKind::Bullet);
+    let saved = save_keeping_rest(&original, &doc, &[PLAIN]);
+    assert_eq!(list_format(&saved, PLAIN).1, "bullet");
+    let package = entries(&saved);
+    assert!(
+        String::from_utf8_lossy(&package["word/_rels/document.xml.rels"])
+            .contains(r#"Target="numbering.xml""#)
+    );
+}
+
+fn a_paragraph_moved_from_a_new_list_to_a_source_list_saves_on_the_source_list(body: Body) {
+    let (original, doc) = opened(body);
+    put_on_a_new_list(&doc, PLAIN, ListKind::Numbered);
+    let num_pr = std::collections::HashMap::from([
+        ("numId".to_owned(), Any::from(1.0)),
+        ("ilvl".to_owned(), Any::from(0.0)),
+    ]);
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &select(PLAIN),
+        &ParaAttrDelta {
+            other: BTreeMap::from([("numPr".to_owned(), Some(Any::from(num_pr)))]),
+            ..ParaAttrDelta::default()
+        },
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[PLAIN]);
+    assert_eq!(list_format(&saved, PLAIN), (1.0, "decimal".to_owned()));
 }
 
 on_both_bodies! {
-    a_paragraph_on_a_list_the_editor_created_is_refused,
+    a_paragraph_moved_from_a_new_list_to_a_source_list_saves_on_the_source_list,
+    paragraphs_on_new_lists_get_their_own_list_definitions,
     an_inserted_image_is_saved_with_its_picture,
     a_link_set_on_text_is_saved_as_a_hyperlink,
     a_removed_link_leaves_its_text_plain,
