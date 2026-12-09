@@ -94,7 +94,7 @@ fn title_bar(app: &App) -> View {
     };
     let dot = {
         let dirty = app.dirty.clone();
-        div().w(DOT_SIZE).h(DOT_SIZE).rounded(DOT_SIZE / 2.).bg(theme::unsaved()).reactive_style(move || {
+        div().w(DOT_SIZE).h(DOT_SIZE).mt(4.).rounded(DOT_SIZE / 2.).bg(theme::unsaved()).reactive_style(move || {
             if dirty.get() { Styles::new().visible() } else { Styles::new().invisible() }
         })
     };

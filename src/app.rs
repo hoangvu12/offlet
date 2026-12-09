@@ -71,6 +71,7 @@ pub struct Doc {
     pub path: PathBuf,
     pub copied: Option<Copied>,
     pub views: Views,
+    saved_at: Option<usize>,
 }
 
 #[derive(Default)]
@@ -292,7 +293,7 @@ impl App {
         self.file_name.set(file_name(&path));
         self.recents.set(recent::remember(&path));
         *self.reader.borrow_mut() = None;
-        *self.doc.borrow_mut() = Some(Doc { wb, path, copied: None, views });
+        *self.doc.borrow_mut() = Some(Doc { wb, path, copied: None, views, saved_at: Some(0) });
         self.sheet.set(active.0);
         self.reset_scroll();
         self.selection.set(Selection::at(0, 0));
@@ -410,7 +411,7 @@ impl App {
         self.editing.set(false);
         match outcome {
             Some(Ok(result)) if result.applied => {
-                self.dirty.set(true);
+                self.track_changes(false);
                 self.notice.set(None);
                 self.touch();
             }
@@ -459,7 +460,7 @@ impl App {
         if let Some(Ok(r)) = result
             && r.applied
         {
-            self.dirty.set(true);
+            self.track_changes(true);
             self.refresh_tabs(keep);
             self.load_input();
         }
@@ -485,7 +486,7 @@ impl App {
         let result = self.doc.borrow_mut().as_mut().map(|d| change(&mut d.wb, sheet));
         match result {
             Some(Ok(r)) if r.applied => {
-                self.dirty.set(true);
+                self.track_changes(false);
                 self.notice.set(None);
                 self.touch();
                 self.load_input();
@@ -497,6 +498,24 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    fn track_changes(&self, stepped_through_history: bool) {
+        let dirty = self.doc.borrow_mut().as_mut().is_some_and(|doc| {
+            let depth = doc.wb.history_state().undo_depth;
+            if !stepped_through_history && doc.saved_at.is_some_and(|saved| depth <= saved) {
+                doc.saved_at = None;
+            }
+            doc.saved_at != Some(depth)
+        });
+        self.dirty.set(dirty);
+    }
+
+    fn mark_saved(&self) {
+        if let Some(doc) = self.doc.borrow_mut().as_mut() {
+            doc.saved_at = Some(doc.wb.history_state().undo_depth);
+        }
+        self.dirty.set(false);
     }
 
     fn write(&self, path: &Path) -> Result<(), String> {
@@ -520,7 +539,7 @@ impl App {
         let Some(path) = self.doc.borrow().as_ref().map(|d| d.path.clone()) else { return };
         match self.write(&path) {
             Ok(()) => {
-                self.dirty.set(false);
+                self.mark_saved();
                 self.notice.set(None);
             }
             Err(e) => {
@@ -551,7 +570,7 @@ impl App {
                     }
                     app.file_name.set(file_name(&path));
                     app.recents.set(recent::remember(&path));
-                    app.dirty.set(false);
+                    app.mark_saved();
                     app.notice.set(None);
                     app.show_title();
                 }
