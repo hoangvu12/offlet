@@ -1,14 +1,15 @@
 use std::collections::HashMap;
-use std::num::NonZeroU32;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+use zgx::image::ImageData;
 use zgx::scene::Color;
 use zgx::text_layout::LineHeight;
 use zgx::widgets::{LineInset, LineMark, LineSpans, SpanStyle};
 
 use super::editor::{Class, Note, PICTURE, class, plain_of};
 use super::highlight;
-use super::parse::{Align, Kind, Run};
+use super::parse::{Kind, Run};
 use crate::theme::{self, DARK, Palette};
 
 pub const ROW: f32 = 32.;
@@ -17,11 +18,13 @@ const ITEM: f32 = 28.;
 const QUOTE: f32 = 20.;
 
 pub enum Picture {
-    Shown(NonZeroU32),
+    Shown { image: Arc<ImageData>, width: f32, height: f32 },
     Missing(String),
 }
 
-const MISSING: f32 = 56.;
+pub const MISSING: f32 = 56.;
+const TABLE_GAP: f32 = 10.;
+const PICTURE_GAP: f32 = 8.;
 
 pub struct Look {
     pub palette: Palette,
@@ -81,13 +84,9 @@ pub fn spans(note: &Note, index: usize, line: &str, look: &Look) -> LineSpans {
         Kind::Task(true) => base(SpanStyle::default().strike().color(look.color(look.palette.muted))),
         Kind::Code { .. } => base(SpanStyle::default().mono().size(13.5 * s)),
         Kind::Raw | Kind::FrontMatter => base(SpanStyle::default().mono().size(13.5 * s).color(look.color(look.palette.muted))),
-        Kind::Image { src, .. } => {
-            if let (Some(picture), Some(at)) = (look.pictures.get(src), line.find(PICTURE)) {
-                let style = match picture {
-                    Picture::Shown(id) => SpanStyle::default().inline_svg(*id),
-                    Picture::Missing(_) => SpanStyle::default().color(Color(0, 0, 0, 0)),
-                };
-                out.push((at..at + PICTURE.len(), style));
+        Kind::Image { .. } => {
+            if let Some(at) = line.find(PICTURE) {
+                out.push((at..at + PICTURE.len(), SpanStyle::default().color(Color(0, 0, 0, 0))));
             }
             return out;
         }
@@ -164,6 +163,29 @@ fn left(kind: &Kind, depth: u8) -> f32 {
     }
 }
 
+pub fn picture_height(look: &Look, src: &str) -> f32 {
+    match look.pictures.get(src) {
+        Some(Picture::Shown { height, .. }) => *height,
+        Some(Picture::Missing(_)) => MISSING,
+        None => 0.,
+    }
+}
+
+pub fn fingerprint(kind: &Kind, look: &Look) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    format!("{kind:?}").hash(&mut hasher);
+    look.scale.to_bits().hash(&mut hasher);
+    look.width.to_bits().hash(&mut hasher);
+    if let Kind::Image { src, .. } = kind {
+        match look.pictures.get(src) {
+            Some(Picture::Shown { image, .. }) => (1u8, Arc::as_ptr(image) as usize).hash(&mut hasher),
+            Some(Picture::Missing(text)) => (2u8, text).hash(&mut hasher),
+            None => 0u8.hash(&mut hasher),
+        }
+    }
+    hasher.finish()
+}
+
 pub fn inset(note: &Note, index: usize, look: &Look) -> LineInset {
     let Some(info) = note.line(index) else { return LineInset::default() };
     let shown = &note.blocks()[info.block];
@@ -174,11 +196,10 @@ pub fn inset(note: &Note, index: usize, look: &Look) -> LineInset {
         Kind::Bullet | Kind::Numbered(_) | Kind::Task(_) => (2., 2.),
         Kind::Code { .. } | Kind::Raw | Kind::FrontMatter => (12., 12.),
         Kind::Rule => (8., 8.),
-        Kind::Image { src, .. } if matches!(look.pictures.get(src), Some(Picture::Missing(_))) => (8., 8. + (MISSING - look.line() / s).max(0.)),
-        Kind::Image { .. } => (8., 8.),
+        Kind::Image { src, .. } => (PICTURE_GAP, PICTURE_GAP + (picture_height(look, src) - look.line() / s).max(0.)),
         Kind::Table { rows, .. } => {
             let height = ROW * rows.len() as f32 * s;
-            return LineInset::new(x, 10. * s, (height - look.line()).max(0.) + 10. * s);
+            return LineInset::new(x, TABLE_GAP * s, (height - look.line()).max(0.) + TABLE_GAP * s);
         }
         _ => (4., 4.),
     };
@@ -250,17 +271,6 @@ pub fn marks(note: &Note, index: usize, look: &Look) -> Vec<LineMark> {
             }
             marks
         }
-        Kind::Table { align, rows } => table(rows, align, x, look),
-        Kind::Image { src, alt } => match look.pictures.get(src) {
-            Some(Picture::Missing(text)) => {
-                let width = look.width.min(640. * s);
-                let mut card = LineMark::new(x, 0., width, MISSING * s, look.color(p.header_cell));
-                card.radius = 6. * s;
-                let shown = if alt.is_empty() { text.clone() } else { format!("{alt} · {text}") };
-                vec![card, label(&shown, muted, 13. * s, x + 14. * s, (MISSING - 18.) * s / 2., width - 28. * s, 18. * s)]
-            }
-            _ => Vec::new(),
-        },
         _ => Vec::new(),
     }
 }
@@ -275,36 +285,4 @@ pub fn columns(rows: &[Vec<Vec<Run>>], room: f32, s: f32) -> Vec<f32> {
         widths.iter_mut().for_each(|w| *w *= room / total);
     }
     widths
-}
-
-fn fit(text: &str, width: f32, s: f32) -> String {
-    let room = ((width - 16. * s) / (CHAR * s)).floor().max(1.) as usize;
-    if text.chars().count() <= room { text.to_string() } else { text.chars().take(room.saturating_sub(1)).chain(['…']).collect() }
-}
-
-fn table(rows: &[Vec<Vec<Run>>], align: &[Align], x: f32, look: &Look) -> Vec<LineMark> {
-    let s = look.scale;
-    let p = look.palette;
-    let widths = columns(rows, look.width - x, s);
-    let mut marks = Vec::new();
-    for (r, row) in rows.iter().enumerate() {
-        let y = r as f32 * ROW * s;
-        let mut cx = x;
-        for (c, width) in widths.iter().enumerate() {
-            let mut cell = LineMark::new(cx, y, width + 1., ROW * s + 1., if r == 0 { look.color(p.header_cell) } else { Color(0, 0, 0, 0) });
-            cell.border_color = look.color(p.hairline);
-            cell.border_width = 1.;
-            marks.push(cell);
-            let text = fit(&row.get(c).map(|cell| plain_of(cell)).unwrap_or_default(), *width, s);
-            let used = text.chars().count() as f32 * CHAR * s;
-            let offset = match align.get(c) {
-                Some(Align::Right) => (width - 8. * s - used).max(8. * s),
-                Some(Align::Center) => ((width - used) / 2.).max(8. * s),
-                _ => 8. * s,
-            };
-            marks.push(label(&text, look.color(p.ink), 14. * s, cx + offset, y + (ROW * s - 19. * s) / 2., width - 16. * s, 19. * s));
-            cx += width;
-        }
-    }
-    marks
 }
