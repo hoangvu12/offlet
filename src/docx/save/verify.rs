@@ -53,6 +53,7 @@ pub fn same_content(
         }
     }
     differences.extend(comment_differences(edited, &reread, &want, &got)?);
+    differences.extend(section_differences(edited, &reread)?);
     if differences.is_empty() {
         Ok(())
     } else {
@@ -187,7 +188,7 @@ const REVISION_KEYS: [&str; 2] = ["ins", "del"];
 
 const IDENTITY_KEYS: [&str; 6] = ["id", "rId", "paraId", "docPr", "commentId", "src"];
 
-fn normal(value: &Value) -> Option<Value> {
+pub fn normal(value: &Value) -> Option<Value> {
     match value {
         Value::Null | Value::Bool(false) => None,
         Value::Number(number) => number
@@ -279,6 +280,29 @@ fn texts(value: &Value) -> String {
         Value::Array(items) => items.iter().map(texts).collect(),
         _ => String::new(),
     }
+}
+
+fn section_differences(edited: &EditingDoc, reread: &EditingDoc) -> Result<Vec<String>, String> {
+    let describe = |doc: &EditingDoc| -> Result<Vec<String>, String> {
+        Ok(doc
+            .list_sections()?
+            .iter()
+            .map(|section| {
+                format!(
+                    "paragraphs {}..{} {}",
+                    section.first_paragraph,
+                    section.last_paragraph,
+                    normal(&section.authored).unwrap_or_default()
+                )
+            })
+            .collect())
+    };
+    let (want, got) = (describe(edited)?, describe(reread)?);
+    Ok(if want == got {
+        Vec::new()
+    } else {
+        vec![format!("sections {want:?} became {got:?}")]
+    })
 }
 
 fn comment_differences(

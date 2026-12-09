@@ -186,6 +186,23 @@ fn the_read_back_check_rejects_a_file_missing_an_edit() {
 }
 
 #[test]
+fn the_read_back_check_rejects_a_file_missing_a_section_edit() {
+    let (original, doc) = opened(Body::Spliced);
+    let baseline = EditingDoc::new(2);
+    docx_edit::seed_from_docx(&baseline, &original).unwrap();
+    doc.set_section_margins(&ctx(), "final", r#"{"marginTop": 2000}"#)
+        .unwrap();
+    let error = super::verify::same_content(
+        &doc,
+        &super::Stories::read(&baseline).unwrap(),
+        &original,
+        &super::lists::NumIds::new(),
+    )
+    .expect_err("the unedited file is rejected");
+    assert!(error.contains("sections"), "{error}");
+}
+
+#[test]
 fn text_typed_through_the_engine_is_saved_without_a_flush() {
     let original = fixture::docx(Body::Spliced);
     let mut engine = crate::docx::engine::Engine::open(&original).unwrap();
@@ -682,6 +699,105 @@ fn a_deleted_comment_leaves_no_range_or_reference_behind(body: Body) {
     assert_eq!(text(&document, COMMENTED), "Commented words after");
 }
 
+fn part(saved: &[u8], name: &str) -> String {
+    String::from_utf8(entries(saved).remove(name).unwrap()).unwrap()
+}
+
+fn section_properties(saved: &[u8]) -> Vec<String> {
+    part(saved, "word/document.xml")
+        .split("<w:sectPr")
+        .skip(1)
+        .map(|rest| rest[..rest.find("</w:sectPr>").unwrap()].to_owned())
+        .collect()
+}
+
+fn insert_section_break_after(doc: &EditingDoc, para: &str, kind: &str) {
+    doc.apply_edits(
+        &docx_edit::EditRequest {
+            expect_version: doc.version(),
+            source: docx_edit::EditSource::Host,
+            history: docx_edit::EditHistory::Separate,
+            steps: vec![docx_edit::EditStep::new(
+                docx_edit::EditOperation::InsertSectionBreakAfter {
+                    target: docx_edit::ParagraphTarget {
+                        story: "body".to_owned(),
+                        para_id: para.to_owned(),
+                    },
+                    kind: kind.to_owned(),
+                },
+            )],
+        },
+        &docx_edit::UndoSession::new(),
+    )
+    .unwrap()
+    .unwrap();
+}
+
+fn a_section_break_ends_a_section_at_its_paragraph(body: Body) {
+    let (original, doc) = opened(body);
+    insert_section_break_after(&doc, RUNS, "continuous");
+    let saved = save_keeping_rest(&original, &doc, &[RUNS, LAST]);
+    let document = part(&saved, "word/document.xml");
+    let runs = &document[document.find(&format!(r#"w14:paraId="{RUNS}""#)).unwrap()..];
+    assert!(
+        runs.find("<w:sectPr").unwrap() < runs.find("</w:p>").unwrap(),
+        "{runs}"
+    );
+    let sections = section_properties(&saved);
+    assert_eq!(sections.len(), 3, "{document}");
+    assert!(sections[0].contains("rIdHeader"), "{}", sections[0]);
+    assert!(sections[0].contains(r#"w:space="708""#), "{}", sections[0]);
+    assert!(!sections[0].contains("<w:type"), "{}", sections[0]);
+    assert!(
+        sections[1].contains(r#"<w:type w:val="continuous"/>"#),
+        "{}",
+        sections[1]
+    );
+    assert!(!sections[2].contains("<w:type"), "{}", sections[2]);
+    assert_eq!(text(&reopened(&saved), RUNS), "Alpha bold and italic end.");
+}
+
+fn final_section_margins_alone_are_saved(body: Body) {
+    let (original, doc) = opened(body);
+    doc.set_section_margins(&ctx(), "final", r#"{"marginBottom": 1000}"#)
+        .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[]);
+    let sections = section_properties(&saved);
+    assert!(
+        sections[1].contains(r#"w:bottom="1000""#),
+        "{}",
+        sections[1]
+    );
+    assert!(
+        sections[0].contains(r#"w:bottom="1440""#),
+        "{}",
+        sections[0]
+    );
+}
+
+fn section_margins_are_saved_beside_text_edits(body: Body) {
+    let (original, doc) = opened(body);
+    doc.set_section_margins(&ctx(), "final", r#"{"marginTop": 2000}"#)
+        .unwrap();
+    doc.set_section_margins(&ctx(), LAST, r#"{"marginLeft": 1800}"#)
+        .unwrap();
+    doc.insert_text(
+        &ctx(),
+        at(&doc, "body", HEADING, 0),
+        "New ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[LAST, HEADING]);
+    let sections = section_properties(&saved);
+    assert_eq!(sections.len(), 2);
+    assert!(sections[0].contains(r#"w:left="1800""#), "{}", sections[0]);
+    assert!(sections[0].contains(r#"w:top="1440""#), "{}", sections[0]);
+    assert!(sections[1].contains(r#"w:top="2000""#), "{}", sections[1]);
+    assert!(sections[1].contains(r#"w:left="1440""#), "{}", sections[1]);
+    assert!(text(&reopened(&saved), HEADING).starts_with("New "));
+}
+
 macro_rules! on_both_bodies {
     ($($name:ident,)*) => {
         mod spliced_body {
@@ -1126,6 +1242,9 @@ fn a_paragraph_moved_from_a_new_list_to_a_source_list_saves_on_the_source_list(b
 }
 
 on_both_bodies! {
+    a_section_break_ends_a_section_at_its_paragraph,
+    section_margins_are_saved_beside_text_edits,
+    final_section_margins_alone_are_saved,
     a_paragraph_moved_from_a_new_list_to_a_source_list_saves_on_the_source_list,
     paragraphs_on_new_lists_get_their_own_list_definitions,
     an_inserted_image_is_saved_with_its_picture,

@@ -735,10 +735,18 @@ pub fn rebuild(
         (Some(base), None) => base.formatting.clone(),
         (None, _) => formatting::rebase_paragraph(None, &Attrs::new(), &edited.mark)?,
     };
-    let paragraph = match source.as_ref().map(|(paragraph, _, _)| *paragraph) {
+    let source_paragraph = source.as_ref().map(|(paragraph, _, _)| *paragraph);
+    let section_properties = match (source_paragraph, was) {
+        (Some(paragraph), Some(was)) if was.get("sectPr") == edited.mark.get("sectPr") => {
+            paragraph.section_properties.clone()
+        }
+        _ => super::sections::properties(edited.mark.get("sectPr"))?,
+    };
+    let paragraph = match source_paragraph {
         Some(paragraph) => Paragraph {
             content,
             formatting,
+            section_properties,
             ..paragraph.clone()
         },
         None => Paragraph {
@@ -756,7 +764,7 @@ pub fn rebuild(
             content,
             list_rendering: None,
             rendered_page_break_before: None,
-            section_properties: None,
+            section_properties,
         },
     };
     Ok(paragraph)
