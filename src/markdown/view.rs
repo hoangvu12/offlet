@@ -18,7 +18,7 @@ use zgx::widgets::{ClipboardContent, CopyRequest, EditorHandle, LineInset, LineS
 
 use super::blocks::{common_prefix, common_suffix};
 use super::doc::{self, Source};
-use super::editor::{Change, Choice, Mark, Note, PICTURE, hull, plain_of};
+use super::editor::{Change, Choice, Mark, Note, PICTURE, cell, hull, plain_of};
 use super::look::{self, Look, MISSING, Picture, ROW};
 use super::parse::{self, Align, Kind, Run};
 use super::resources::{self, ImageSource, Target};
@@ -274,6 +274,7 @@ struct Ed {
     link_text: Signal<String>,
     editing: Signal<Option<CellAt>>,
     cell_text: Signal<String>,
+    widths: Signal<Option<(usize, Vec<f32>)>>,
     solids: Signal<Vec<Solid>>,
     spots: Signal<Vec<(Solid, f32, f32)>>,
     held: Signal<Modifiers>,
@@ -305,6 +306,7 @@ fn rich(app: &App, md: &Rc<RefCell<Markdown>>, themes: &Rc<Themes>) -> View {
             link_text: cx.state(String::new()),
             editing: cx.state(None),
             cell_text: cx.state(String::new()),
+            widths: cx.state(None),
             solids: cx.state(Vec::new()),
             spots: cx.state(Vec::new()),
             held: held_modifiers(&cx.runtime()),
@@ -335,6 +337,15 @@ fn rich(app: &App, md: &Rc<RefCell<Markdown>>, themes: &Rc<Themes>) -> View {
             })
         };
         cx.retain(zoomed);
+        let resized = {
+            let ed = ed.clone();
+            cx.runtime().effect(move || {
+                let text = ed.cell_text.get();
+                let widths = ed.editing.get().and_then(|at| ed.widths_while_editing(at, &text));
+                ed.widths.set(widths);
+            })
+        };
+        cx.retain(resized);
         let pad = ed.pad.clone();
         let zoom = app.zoom.clone();
         let editor = text_area("Document", ed.value.clone())
@@ -525,7 +536,7 @@ impl Ed {
             let (md, look) = (self.md.borrow(), self.look.borrow());
             let Some(note) = md.note.as_ref() else { return div() };
             let Some(shown) = note.blocks().get(solid.block) else { return div() };
-            let room = look.width - look::inset(note, note.first_line(solid.block), &look).left;
+            let room = room(note, solid.block, &look);
             match &shown.kind {
                 Kind::Table { align, rows } => self.table(solid.block, rows, align, room, &look, md.source.read_only),
                 Kind::Image { src, alt } => self.picture(solid.block, src, alt, room, &look),
@@ -574,7 +585,9 @@ impl Ed {
                         ed.editing.set(Some(at));
                     })
                 };
-                let cell = div().w(width).h(ROW * s).shrink_0().border_edges(Insets { top: 0., right: 1., bottom: 1., left: 0. }).border_color(theme::hairline());
+                let widths = self.widths.clone();
+                let width = move || widths.with(|widths| widths.as_ref().filter(|(at, _)| *at == block).and_then(|(_, widths)| widths.get(column).copied())).unwrap_or(width);
+                let cell = div().reactive_style(move || Styles::new().w(width())).h(ROW * s).shrink_0().border_edges(Insets { top: 0., right: 1., bottom: 1., left: 0. }).border_color(theme::hairline());
                 let shown = if read_only {
                     label()
                 } else {
@@ -621,6 +634,15 @@ impl Ed {
                 node.focus();
             });
         div().w_full().h_full().border(2.).border_color(theme::accent()).child(field)
+    }
+
+    fn widths_while_editing(&self, at: CellAt, text: &str) -> Option<(usize, Vec<f32>)> {
+        let (md, look) = (self.md.try_borrow().ok()?, self.look.try_borrow().ok()?);
+        let note = md.note.as_ref()?;
+        let Kind::Table { rows, .. } = &note.blocks().get(at.block)?.kind else { return None };
+        let mut rows = rows.clone();
+        *rows.get_mut(at.row)?.get_mut(at.column)? = cell(text);
+        Some((at.block, look::columns(&rows, room(note, at.block, &look), look.scale)))
     }
 
     fn commit_cell(&self, at: CellAt) {
@@ -1108,4 +1130,8 @@ impl Ed {
             }
         }
     }
+}
+
+fn room(note: &Note, block: usize, look: &Look) -> f32 {
+    look.width - look::inset(note, note.first_line(block), look).left
 }
