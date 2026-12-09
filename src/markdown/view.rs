@@ -11,16 +11,16 @@ use zgx::compose::{NodeHandle, RowAlign};
 use zgx::image::ImageData;
 use zgx::input::{EventContext, InputEvent, Key, Modifiers, PointerButton, held_modifiers};
 use zgx::reactive::Signal;
-use zgx::svg::SvgData;
+use zgx::scene::Insets;
 use zgx::text::TextValue;
 use zgx::theme::Themes;
-use zgx::widgets::{ClipboardContent, CopyRequest, EditorHandle, LineInset};
+use zgx::widgets::{ClipboardContent, CopyRequest, EditorHandle, LineInset, LineSpans};
 
 use super::blocks::{common_prefix, common_suffix};
 use super::doc::{self, Source};
-use super::editor::{Change, Choice, Mark, Note, plain_of};
-use super::look::{self, Look, Picture, ROW};
-use super::parse::{self, Kind};
+use super::editor::{Change, Choice, Mark, Note, PICTURE, hull, plain_of};
+use super::look::{self, Look, MISSING, Picture, ROW};
+use super::parse::{self, Align, Kind, Run};
 use super::resources::{self, ImageSource, Target};
 use crate::app::{App, Document, Page};
 use crate::controls::{button, menu_item};
@@ -209,11 +209,21 @@ enum Place {
 struct Popup {
     from: usize,
     to: usize,
-    row: usize,
-    column: usize,
     x: f32,
     y: f32,
-    width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CellAt {
+    block: usize,
+    row: usize,
+    column: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Solid {
+    block: usize,
+    look: u64,
 }
 
 const CHOICES: [(&str, &str); 12] = [
@@ -262,11 +272,13 @@ struct Ed {
     menu: Signal<Option<Slash>>,
     link: Signal<Option<Popup>>,
     link_text: Signal<String>,
-    cell: Signal<Option<Popup>>,
+    editing: Signal<Option<CellAt>>,
     cell_text: Signal<String>,
+    solids: Signal<Vec<Solid>>,
+    spots: Signal<Vec<(Solid, f32, f32)>>,
     held: Signal<Modifiers>,
     slash: Rc<Cell<Option<usize>>>,
-    stale: Rc<Cell<bool>>,
+    stale: Rc<Cell<Range<usize>>>,
     width: Rc<Cell<f32>>,
     pad: Signal<f32>,
     folder: PathBuf,
@@ -291,8 +303,10 @@ fn rich(app: &App, md: &Rc<RefCell<Markdown>>, themes: &Rc<Themes>) -> View {
             menu: cx.state(None),
             link: cx.state(None),
             link_text: cx.state(String::new()),
-            cell: cx.state(None),
+            editing: cx.state(None),
             cell_text: cx.state(String::new()),
+            solids: cx.state(Vec::new()),
+            spots: cx.state(Vec::new()),
             held: held_modifiers(&cx.runtime()),
             slash: Rc::default(),
             stale: Rc::default(),
@@ -336,7 +350,7 @@ fn rich(app: &App, md: &Rc<RefCell<Markdown>>, themes: &Rc<Themes>) -> View {
             .font_family("Segoe UI")
             .text_wrap(true)
             .spellcheck(false)
-            .span_highlighter(ed.highlighter())
+            .line_styler(ed.styler())
             .line_insets(ed.insets())
             .line_marks(ed.marks())
             .on_copy(ed.copier())
@@ -349,10 +363,16 @@ fn rich(app: &App, md: &Rc<RefCell<Markdown>>, themes: &Rc<Themes>) -> View {
                 let ed = ed.clone();
                 move |node| ed.mounted(node)
             });
+        let solids = {
+            let (ed, solids) = (ed.clone(), ed.solids.clone());
+            div().absolute().left(0.).top(0.).w(0.).h(0.).child(keyed(move || solids.get(), move |solid, _| ed.solid(solid)))
+        };
         div()
             .w_full()
             .h_full()
+            .overflow_hidden()
             .child(editor)
+            .child(solids)
             .child_when(
                 {
                     let menu = ed.menu.clone();
@@ -373,40 +393,34 @@ fn rich(app: &App, md: &Rc<RefCell<Markdown>>, themes: &Rc<Themes>) -> View {
                     move |popup, _| ed.link_box(popup)
                 },
             )
-            .child_when(
-                {
-                    let cell = ed.cell.clone();
-                    move || cell.get()
-                },
-                {
-                    let ed = ed.clone();
-                    move |popup, _| ed.cell_box(popup)
-                },
-            )
             .on_mount(move |node| *ed.root.borrow_mut() = Some(node))
     })
 }
 
 impl Ed {
-    fn highlighter(&self) -> impl Fn(&str, u32) -> (zgx::widgets::LineSpans, u32) + 'static {
+    fn styler(&self) -> impl Fn(usize, &str) -> LineSpans + 'static {
         let ed = self.clone();
-        move |line, state| {
-            let index = state as usize;
+        move |index, line| {
             let (Ok(md), Ok(look)) = (ed.md.try_borrow(), ed.look.try_borrow()) else {
-                ed.stale.set(true);
-                return (Vec::new(), state + 1);
+                ed.mark_stale(index);
+                return Vec::new();
             };
-            let Some(note) = md.note.as_ref() else { return (Vec::new(), state + 1) };
+            let Some(note) = md.note.as_ref() else { return Vec::new() };
             let known = note.line(index).map(|info| {
                 let text = &note.blocks()[info.block].text;
                 let end = text[info.start..].find('\n').map_or(text.len(), |at| info.start + at);
                 text[info.start..end] == *line
             });
             if known != Some(true) {
-                ed.stale.set(true);
+                ed.mark_stale(index);
             }
-            (look::spans(note, index, line, &look), state + 1)
+            look::spans(note, index, line, &look)
         }
+    }
+
+    fn mark_stale(&self, index: usize) {
+        let stale = self.stale.take();
+        self.stale.set(hull(stale, index..index + 1));
     }
 
     fn insets(&self) -> impl Fn(usize, &str, u32) -> LineInset + 'static {
@@ -463,16 +477,197 @@ impl Ed {
 
     fn drawn(&self) {
         let Some(width) = self.root.borrow().as_ref().and_then(NodeHandle::window_bounds).map(|bounds| bounds.width) else { return };
-        if (width - self.width.get()).abs() < 0.5 {
+        if (width - self.width.get()).abs() >= 0.5 {
+            self.width.set(width);
+            let pad = ((width - COLUMN) / 2.).max(48.);
+            self.pad.set(pad);
+            self.look.borrow_mut().width = (width - 2. * pad).max(200.);
+            if let Some(editor) = self.editor() {
+                editor.rehighlight();
+            }
+        }
+        self.place();
+    }
+
+    fn place(&self) {
+        let (Some(editor), Some(origin)) = (self.editor(), self.root.borrow().as_ref().and_then(NodeHandle::window_bounds)) else { return };
+        let editing = self.editing.with_untracked(|editing| editing.map(|at| at.block));
+        let spots: Vec<(Solid, f32, f32)> = {
+            let (Ok(md), Ok(look)) = (self.md.try_borrow(), self.look.try_borrow()) else { return };
+            let Some(note) = md.note.as_ref() else { return };
+            note.blocks()
+                .iter()
+                .enumerate()
+                .filter(|(_, shown)| matches!(shown.kind, Kind::Table { .. } | Kind::Image { .. }))
+                .filter_map(|(block, shown)| {
+                    let line = note.first_line(block);
+                    let rect = editor.line_rect(line)?;
+                    let seen = rect.y + rect.height > origin.y && rect.y < origin.y + origin.height;
+                    if !seen && editing != Some(block) {
+                        return None;
+                    }
+                    let room = look::inset(note, line, &look);
+                    Some((Solid { block, look: look::fingerprint(&shown.kind, &look) }, rect.x - origin.x + room.left, rect.y - origin.y + room.above))
+                })
+                .collect()
+        };
+        if self.spots.with_untracked(|old| *old != spots) {
+            let solids: Vec<Solid> = spots.iter().map(|(solid, ..)| solid.clone()).collect();
+            self.spots.set(spots);
+            if self.solids.with_untracked(|old| *old != solids) {
+                self.solids.set(solids);
+            }
+        }
+    }
+
+    fn solid(&self, solid: Solid) -> View {
+        let content = {
+            let (md, look) = (self.md.borrow(), self.look.borrow());
+            let Some(note) = md.note.as_ref() else { return div() };
+            let Some(shown) = note.blocks().get(solid.block) else { return div() };
+            let room = look.width - look::inset(note, note.first_line(solid.block), &look).left;
+            match &shown.kind {
+                Kind::Table { align, rows } => self.table(solid.block, rows, align, room, &look, md.source.read_only),
+                Kind::Image { src, alt } => self.picture(solid.block, src, alt, room, &look),
+                _ => div(),
+            }
+        };
+        let spot = {
+            let spots = self.spots.clone();
+            move || spots.with(|spots| spots.iter().find(|(at, ..)| *at == solid).map_or((0., -1e5), |(_, x, y)| (*x, *y)))
+        };
+        div()
+            .absolute()
+            .reactive_style(move || {
+                let (x, y) = spot();
+                Styles::new().left(x).top(y)
+            })
+            .child(content)
+    }
+
+    fn table(&self, block: usize, rows: &[Vec<Vec<Run>>], align: &[Align], room: f32, look: &Look, read_only: bool) -> View {
+        let s = look.scale;
+        let header = theme::color(look.palette.header_cell);
+        let widths = look::columns(rows, room, s);
+        let mut grid = column().border_edges(Insets { top: 1., right: 0., bottom: 0., left: 1. }).border_color(theme::hairline());
+        for (r, cells) in rows.iter().enumerate() {
+            let mut line = row();
+            for (column, width) in widths.iter().copied().enumerate() {
+                let at = CellAt { block, row: r, column };
+                let content = cells.get(column).map(|cell| plain_of(cell)).unwrap_or_default();
+                let align = align.get(column).copied().unwrap_or(Align::None);
+                let ed = self.clone();
+                let label = move || {
+                    let label = row().w_full().h_full().items_center().px(8. * s).child(text(content.as_str()).text_size(14. * s).text_color(theme::ink()).truncate());
+                    let label = if r == 0 { label.bg(header) } else { label };
+                    let label = match align {
+                        Align::Right => label.justify_end(),
+                        Align::Center => label.justify_center(),
+                        _ => label,
+                    };
+                    if read_only {
+                        return label;
+                    }
+                    let (ed, content) = (ed.clone(), content.clone());
+                    label.on_click(move || {
+                        ed.cell_text.set(content.clone());
+                        ed.editing.set(Some(at));
+                    })
+                };
+                let cell = div().w(width).h(ROW * s).shrink_0().border_edges(Insets { top: 0., right: 1., bottom: 1., left: 0. }).border_color(theme::hairline());
+                let shown = if read_only {
+                    label()
+                } else {
+                    let (ed, editing) = (self.clone(), self.editing.clone());
+                    switch(move || editing.get() == Some(at), move |on, _| if on { ed.cell_input(at, s) } else { label() })
+                };
+                line = line.child(cell.child(shown));
+            }
+            grid = grid.child(line);
+        }
+        grid
+    }
+
+    fn cell_input(&self, at: CellAt, s: f32) -> View {
+        let ed = self.clone();
+        let field = text_input("Table cell", self.cell_text.clone())
+            .w_full()
+            .h_full()
+            .px(8. * s - 2.)
+            .text_size(14. * s)
+            .bg(theme::paper())
+            .border(0.)
+            .focus(|style| style)
+            .on_event(move |e| {
+                match &e.event {
+                    InputEvent::KeyDown { key: Key::Enter | Key::Tab, .. } => {
+                        ed.commit_cell(at);
+                        ed.back_to_text();
+                    }
+                    InputEvent::KeyDown { key: Key::Escape, .. } => {
+                        ed.editing.set(None);
+                        ed.back_to_text();
+                    }
+                    InputEvent::Blur => {
+                        ed.commit_cell(at);
+                        return;
+                    }
+                    _ => return,
+                }
+                e.prevent_default();
+                e.stop_propagation();
+            })
+            .on_mount(|node| {
+                node.focus();
+            });
+        div().w_full().h_full().border(2.).border_color(theme::accent()).child(field)
+    }
+
+    fn commit_cell(&self, at: CellAt) {
+        if self.editing.with_untracked(Clone::clone) != Some(at) {
             return;
         }
-        self.width.set(width);
-        let pad = ((width - COLUMN) / 2.).max(48.);
-        self.pad.set(pad);
-        self.look.borrow_mut().width = (width - 2. * pad).max(200.);
-        if let Some(editor) = self.editor() {
-            editor.rehighlight();
+        self.editing.set(None);
+        let text = self.cell_text.with_untracked(Clone::clone);
+        self.apply(self.note(|note| note.edit_cell(at.block, at.row, at.column, &text)).flatten(), false);
+    }
+
+    fn picture(&self, block: usize, src: &str, alt: &str, room: f32, look: &Look) -> View {
+        let s = look.scale;
+        match look.pictures.get(src) {
+            Some(Picture::Shown { image: data, width, height }) => {
+                let ed = self.clone();
+                image(alt, data.clone()).w(width * s).h(height * s).on_click(move || ed.select_picture(block))
+            }
+            Some(Picture::Missing(problem)) => {
+                let shown = if alt.is_empty() { problem.clone() } else { format!("{alt} · {problem}") };
+                let card = row()
+                    .w(room.min(640. * s))
+                    .h(MISSING * s)
+                    .px(14. * s)
+                    .items_center()
+                    .rounded(6. * s)
+                    .bg(theme::color(look.palette.header_cell))
+                    .child(text(shown).text_size(13. * s).text_color(theme::muted()).truncate());
+                let ImageSource::Remote { host, .. } = resources::image_source(src, &self.folder) else { return card };
+                let (ed, src) = (self.clone(), src.to_string());
+                card.on_click(move || {
+                    if ed.hosts.borrow_mut().insert(host.clone()) {
+                        ed.look.borrow_mut().pictures.remove(&src);
+                        ed.load_images();
+                    }
+                })
+            }
+            None => div(),
         }
+    }
+
+    fn select_picture(&self, block: usize) {
+        let Some(offset) = self.md.borrow().note.as_ref().map(|note| note.offset(block, PICTURE.len())) else { return };
+        if let Some(editor) = self.editor() {
+            editor.set_selection(offset, offset);
+        }
+        self.back_to_text();
     }
 
     fn editor(&self) -> Option<EditorHandle> {
@@ -488,7 +683,7 @@ impl Ed {
     }
 
     fn typed(&self, text: &str) {
-        let Some(change) = self.note(|note| note.typed(text)).flatten() else { return };
+        let Some((change, lines)) = self.note(|note| note.typed(text).map(|change| (change, note.take_restyled()))).flatten() else { return };
         self.app.edited(false);
         let differs = self.md.borrow().note.as_ref().is_some_and(|note| note.display() != text);
         if let Some(start) = self.slash.take()
@@ -496,10 +691,18 @@ impl Ed {
         {
             self.open_menu(start);
         }
-        if differs || change.restyle || self.stale.get() {
-            let ed = self.clone();
-            self.app.tasks.spawn(async move { ed.push(change) });
+        let lines = hull(lines, self.stale.take());
+        let ed = self.clone();
+        if differs {
+            self.app.tasks.spawn(async move { ed.push(change, lines) });
         } else {
+            if !lines.is_empty() {
+                self.app.tasks.spawn(async move {
+                    if let Some(editor) = ed.editor() {
+                        editor.restyle_lines(lines);
+                    }
+                });
+            }
             self.refresh_menu();
         }
     }
@@ -507,11 +710,12 @@ impl Ed {
     fn apply(&self, change: Option<Change>, undo: bool) {
         if let Some(change) = change {
             self.app.edited(undo);
-            self.push(change);
+            let lines = self.note(Note::take_restyled).unwrap_or_default();
+            self.push(change, lines);
         }
     }
 
-    fn push(&self, change: Change) {
+    fn push(&self, change: Change, lines: Range<usize>) {
         let Some(editor) = self.editor() else { return };
         let target = self.md.borrow().note.as_ref().map(|note| note.display().to_string()).unwrap_or_default();
         let current = self.value.with_untracked(String::clone);
@@ -521,8 +725,9 @@ impl Ed {
             editor.replace_text(p..current.len() - s, &target[p..target.len() - s]);
         }
         editor.set_selection(change.anchor, change.caret);
-        if change.restyle || self.stale.take() {
-            editor.rehighlight();
+        let lines = hull(lines, self.stale.take());
+        if !lines.is_empty() {
+            editor.restyle_lines(lines);
         }
         self.load_images();
         self.refresh_menu();
@@ -632,33 +837,6 @@ impl Ed {
                     self.apply(self.note(|note| note.check(block)).flatten(), false);
                 }
                 hit
-            }
-            Kind::Table { rows, .. } if !read_only => {
-                let (Some(line), Some(origin)) = (line, self.root.borrow().as_ref().and_then(NodeHandle::window_bounds)) else { return false };
-                let row = ((y - line.y) / (ROW * s)).floor();
-                if row < 0. || row as usize >= rows.len() {
-                    return false;
-                }
-                let row = row as usize;
-                let room = self.look.borrow().width - (line.x - origin.x - self.pad.with_untracked(Clone::clone));
-                let mut left = line.x;
-                for (column, width) in look::columns(&rows, room, s).into_iter().enumerate() {
-                    if x >= left && x < left + width {
-                        self.cell_text.set(rows[row].get(column).map(|cell| plain_of(cell)).unwrap_or_default());
-                        self.cell.set(Some(Popup { from: block, to: block, row, column, x: left - origin.x, y: line.y + row as f32 * ROW * s - origin.y, width }));
-                        return true;
-                    }
-                    left += width;
-                }
-                false
-            }
-            Kind::Image { src, .. } => {
-                let ImageSource::Remote { host, .. } = resources::image_source(&src, &self.folder) else { return false };
-                if self.hosts.borrow_mut().insert(host) {
-                    self.look.borrow_mut().pictures.remove(&src);
-                    self.load_images();
-                }
-                true
             }
             _ => false,
         }
@@ -792,7 +970,7 @@ impl Ed {
         let current = self.md.borrow().note.as_ref().and_then(|note| note.link_at(from)).unwrap_or_default();
         self.link_text.set(current);
         let (x, y) = self.caret_point();
-        self.link.set(Some(Popup { from, to, row: 0, column: 0, x, y, width: 360. }));
+        self.link.set(Some(Popup { from, to, x, y }));
     }
 
     fn back_to_text(&self) {
@@ -844,7 +1022,7 @@ impl Ed {
             },
         );
         let field = text_input("Link address", self.link_text.clone())
-            .w(popup.width)
+            .w(360.)
             .px(8.)
             .py(6.)
             .text_size(13.)
@@ -854,30 +1032,6 @@ impl Ed {
                 node.focus();
             });
         div().absolute().left(popup.x).top(popup.y).child(field.rounded(6.).bg(theme::paper()).border(1.).border_color(theme::accent()))
-    }
-
-    fn cell_box(&self, popup: Popup) -> View {
-        let keys = self.popup_keys(
-            move |ed| {
-                let text = ed.cell_text.with_untracked(Clone::clone);
-                ed.cell.set(None);
-                ed.apply(ed.note(|note| note.edit_cell(popup.from, popup.row, popup.column, &text)).flatten(), false);
-            },
-            |ed| {
-                ed.cell.set(None);
-            },
-        );
-        let s = self.look.borrow().scale;
-        let field = text_input("Table cell", self.cell_text.clone())
-            .w(popup.width.max(120.))
-            .h(ROW * s + 1.)
-            .px(8.)
-            .text_size(14. * s)
-            .on_event(keys)
-            .on_mount(|node| {
-                node.focus();
-            });
-        div().absolute().left(popup.x).top(popup.y).child(field.bg(theme::paper()).border(2.).border_color(theme::accent()))
     }
 
     fn load_images(&self) {
@@ -912,15 +1066,15 @@ impl Ed {
 
     fn fetch(&self, src: String, load: impl FnOnce(PathBuf) -> Result<Arc<ImageData>, String> + Send + 'static) {
         self.loading.borrow_mut().insert(src.clone());
-        let (sender, mut receiver) = zgx::task::latest::<Result<(Vec<u8>, f32, f32), String>>();
+        let (sender, mut receiver) = zgx::task::latest::<Result<Arc<ImageData>, String>>();
         let folder = self.folder.clone();
-        std::thread::spawn(move || sender.send(load(folder).and_then(|image| picture(&image))));
+        std::thread::spawn(move || sender.send(load(folder)));
         let ed = self.clone();
         self.app.tasks.spawn(async move {
             let Some(result) = receiver.recv().await else { return };
             ed.loading.borrow_mut().remove(&src);
             match result {
-                Ok((svg, width, height)) => ed.register(&src, svg, width, height),
+                Ok(image) => ed.register(&src, image),
                 Err(problem) => ed.placeholder(&src, format!("Couldn't load the image: {problem}")),
             }
         });
@@ -930,81 +1084,28 @@ impl Ed {
         self.show(src, Picture::Missing(message));
     }
 
-    fn register(&self, src: &str, svg: Vec<u8>, width: f32, height: f32) {
-        let Some(editor) = self.editor() else { return };
-        let Ok(svg) = SvgData::new(svg) else { return };
-        self.show(src, Picture::Shown(editor.inline_svg(Arc::new(svg), [width / EM, height / EM, 0.])));
+    fn register(&self, src: &str, image: Arc<ImageData>) {
+        let (w, h) = (image.width().max(1) as f32, image.height().max(1) as f32);
+        let width = w.min(MAX_PICTURE);
+        self.show(src, Picture::Shown { image, width, height: width * h / w });
     }
 
     fn show(&self, src: &str, picture: Picture) {
         self.look.borrow_mut().pictures.insert(src.to_string(), picture);
+        let lines: Vec<usize> = {
+            let md = self.md.borrow();
+            let Some(note) = md.note.as_ref() else { return };
+            note.blocks()
+                .iter()
+                .enumerate()
+                .filter(|(_, shown)| matches!(&shown.kind, Kind::Image { src: at, .. } if at == src))
+                .map(|(block, _)| note.first_line(block))
+                .collect()
+        };
         if let Some(editor) = self.editor() {
-            editor.rehighlight();
-        }
-    }
-}
-
-fn picture(image: &ImageData) -> Result<(Vec<u8>, f32, f32), String> {
-    let (w, h) = (image.width().max(1), image.height().max(1));
-    let width = (w as f32).min(MAX_PICTURE);
-    let height = width * h as f32 / w as f32;
-    let mut step = 1;
-    loop {
-        let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
-        let png = encode_png(image, step, sw, sh)?;
-        let svg = format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='{width}' height='{height}' viewBox='0 0 {width} {height}'><image width='{width}' height='{height}' preserveAspectRatio='none' xlink:href='data:image/png;base64,{}'/></svg>",
-            base64(&png)
-        );
-        if (svg.len() < 4 << 20 && sw <= 1600) || step > 64 {
-            return Ok((svg.into_bytes(), width, height));
-        }
-        step *= 2;
-    }
-}
-
-fn encode_png(image: &ImageData, step: u32, width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let pixels = image.pixels();
-    let premultiplied = image.is_premultiplied();
-    let mut out = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let at = (((y * step).min(image.height() - 1) * image.width() + (x * step).min(image.width() - 1)) * 4) as usize;
-            let a = pixels[at + 3];
-            let straight = |c: u8| if premultiplied && a > 0 { ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8 } else { c };
-            out.extend_from_slice(&[straight(pixels[at]), straight(pixels[at + 1]), straight(pixels[at + 2]), a]);
-        }
-    }
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(&out).map_err(|e| e.to_string())?;
-    writer.finish().map_err(|e| e.to_string())?;
-    Ok(bytes)
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            out.push(if i <= chunk.len() { TABLE[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_matches_the_standard_alphabet() {
-        for (bytes, encoded) in [(&b""[..], ""), (b"f", "Zg=="), (b"fo", "Zm8="), (b"foo", "Zm9v"), (b"foobar", "Zm9vYmFy"), (&[0xFB, 0xFF], "+/8=")] {
-            assert_eq!(base64(bytes), encoded);
+            for line in lines {
+                editor.restyle_lines(line..line + 1);
+            }
         }
     }
 }

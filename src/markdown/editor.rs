@@ -25,7 +25,7 @@ fn is_item(kind: &Kind) -> bool {
     matches!(kind, Kind::Bullet | Kind::Numbered(_) | Kind::Task(_))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     pub kind: Kind,
     pub depth: u8,
@@ -47,7 +47,6 @@ pub struct Line {
 pub struct Change {
     pub anchor: usize,
     pub caret: usize,
-    pub restyle: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,12 +72,14 @@ pub struct Note {
     starts: Vec<usize>,
     lines: Vec<Line>,
     pending: Option<(usize, Style)>,
+    restyled: Range<usize>,
 }
 
 impl Note {
     pub fn new(source: String) -> Self {
-        let mut note = Note { model: Blocks::new(source), shown: Vec::new(), display: String::new(), starts: Vec::new(), lines: Vec::new(), pending: None };
+        let mut note = Note { model: Blocks::new(source), shown: Vec::new(), display: String::new(), starts: Vec::new(), lines: Vec::new(), pending: None, restyled: 0..0 };
         note.rebuild();
+        note.restyled = 0..0;
         note
     }
 
@@ -100,6 +101,10 @@ impl Note {
 
     pub fn blocks(&self) -> &[Shown] {
         &self.shown
+    }
+
+    pub fn take_restyled(&mut self) -> Range<usize> {
+        std::mem::replace(&mut self.restyled, 0..0)
     }
 
     pub fn line(&self, index: usize) -> Option<Line> {
@@ -128,6 +133,7 @@ impl Note {
         }
         self.model.replace_source(source);
         self.rebuild();
+        self.restyled = 0..0;
         true
     }
 
@@ -141,7 +147,7 @@ impl Note {
         let p = common_prefix(&before, &self.display);
         let s = common_suffix(&before[p..], &self.display[p..]);
         let caret = self.display.len() - s;
-        Some(Change { anchor: caret, caret, restyle: true })
+        Some(Change { anchor: caret, caret })
     }
 
     pub fn typed(&mut self, new: &str) -> Option<Change> {
@@ -172,23 +178,23 @@ impl Note {
                 };
                 let spans = splice(&shown.spans, range.clone(), &inserted, style, link);
                 self.set_spans(at, spans);
-                self.at(at, range.start + inserted.len(), false)
+                self.at(at, range.start + inserted.len())
             }
             Class::Code => {
                 let mut text = shown.text.clone();
                 text.replace_range(range.clone(), inserted);
                 self.set_spans(at, plain_spans(&text));
-                self.at(at, range.start + inserted.len(), false)
+                self.at(at, range.start + inserted.len())
             }
             Class::Solid => {
                 let typed = inserted.replace(PICTURE, "");
                 if !typed.is_empty() {
                     let depth = shown.depth;
                     self.apply(vec![Edit::Insert { at: at + 1, kind: Kind::Paragraph, depth, spans: plain_spans(&typed) }]);
-                    return self.at(at + 1, typed.len(), true);
+                    return self.at(at + 1, typed.len());
                 }
                 if range.is_empty() {
-                    self.at(at, range.start, true)
+                    self.at(at, range.start)
                 } else {
                     self.apply(vec![Edit::Remove { at }]);
                     self.at_start_or_end(at)
@@ -226,7 +232,7 @@ impl Note {
             (b0, o0 + typed.len())
         };
         self.apply(edits);
-        self.at(target, within, true)
+        self.at(target, within)
     }
 
     pub fn enter(&mut self, from: usize, to: usize) -> Change {
@@ -244,7 +250,7 @@ impl Note {
             Class::Inline => {
                 if let Some(language) = fence(&shown) {
                     self.apply(vec![Edit::Text { at, spans: Vec::new() }, Edit::Retype { at, kind: Kind::Code { language }, depth }]);
-                    return self.at(at, 0, true);
+                    return self.at(at, 0);
                 }
                 if shown.text.is_empty() && (is_item(&shown.kind) || shown.kind == Kind::Quote) {
                     let edit = if is_item(&shown.kind) && depth > 0 {
@@ -253,7 +259,7 @@ impl Note {
                         Edit::Retype { at, kind: Kind::Paragraph, depth: 0 }
                     };
                     self.apply(vec![edit]);
-                    return self.at(at, 0, true);
+                    return self.at(at, 0);
                 }
                 let mut edits = vec![Edit::Split { at, offset: within }];
                 if matches!(shown.kind, Kind::Heading(_)) {
@@ -264,7 +270,7 @@ impl Note {
             }
         };
         self.apply(edits);
-        self.at(at + 1, 0, true)
+        self.at(at + 1, 0)
     }
 
     pub fn backspace(&mut self, caret: usize) -> Option<Change> {
@@ -275,33 +281,33 @@ impl Note {
         let shown = self.shown[at].clone();
         let edit = match (class(&shown.kind), &shown.kind) {
             (Class::Inline, Kind::Paragraph) => {
-                let Some(prev) = at.checked_sub(1).map(|prev| self.shown[prev].clone()) else { return Some(self.at(at, 0, false)) };
+                let Some(prev) = at.checked_sub(1).map(|prev| self.shown[prev].clone()) else { return Some(self.at(at, 0)) };
                 match (class(&prev.kind), &prev.kind) {
                     (Class::Solid, _) if shown.text.is_empty() => {
                         self.apply(vec![Edit::Remove { at }]);
-                        return Some(self.at(at - 1, usize::MAX, true));
+                        return Some(self.at(at - 1, usize::MAX));
                     }
-                    (Class::Solid, Kind::Table { .. }) => return Some(self.at(at - 1, 0, false)),
+                    (Class::Solid, Kind::Table { .. }) => return Some(self.at(at - 1, 0)),
                     (Class::Solid, _) => {
                         self.apply(vec![Edit::Remove { at: at - 1 }]);
-                        return Some(self.at(at - 1, 0, true));
+                        return Some(self.at(at - 1, 0));
                     }
                     _ => {
                         self.apply(vec![Edit::Merge { at }]);
-                        return Some(self.at(at - 1, prev.text.len(), true));
+                        return Some(self.at(at - 1, prev.text.len()));
                     }
                 }
             }
             (Class::Inline, _) => Edit::Retype { at, kind: Kind::Paragraph, depth: if is_item(&shown.kind) { shown.depth } else { 0 } },
             (Class::Code, _) if shown.text.is_empty() => Edit::Retype { at, kind: Kind::Paragraph, depth: shown.depth },
-            (Class::Code, _) => return Some(self.at(at, 0, false)),
+            (Class::Code, _) => return Some(self.at(at, 0)),
             (Class::Solid, _) => {
                 self.apply(vec![Edit::Remove { at }]);
                 return Some(self.at_start_or_end(at));
             }
         };
         self.apply(vec![edit]);
-        Some(self.at(at, 0, true))
+        Some(self.at(at, 0))
     }
 
     pub fn delete(&mut self, caret: usize) -> Option<Change> {
@@ -314,14 +320,14 @@ impl Note {
             self.apply(vec![Edit::Remove { at }]);
             return Some(self.at_start_or_end(at));
         }
-        let Some(next) = self.shown.get(at + 1) else { return Some(self.at(at, within, false)) };
+        let Some(next) = self.shown.get(at + 1) else { return Some(self.at(at, within)) };
         let edit = match (class(&shown.kind), class(&next.kind), &next.kind) {
-            (Class::Code, _, _) | (_, Class::Solid, Kind::Table { .. }) => return Some(self.at(at, within, false)),
+            (Class::Code, _, _) | (_, Class::Solid, Kind::Table { .. }) => return Some(self.at(at, within)),
             (_, Class::Solid, _) => Edit::Remove { at: at + 1 },
             _ => Edit::Merge { at: at + 1 },
         };
         self.apply(vec![edit]);
-        Some(self.at(at, within, true))
+        Some(self.at(at, within))
     }
 
     pub fn indent(&mut self, caret: usize, outdent: bool) -> Change {
@@ -331,7 +337,7 @@ impl Note {
             return self.replace(caret..caret, "    ");
         }
         if !is_item(&shown.kind) {
-            return self.at(at, within, false);
+            return self.at(at, within);
         }
         let deepest = at.checked_sub(1).map_or(0, |prev| {
             let prev = &self.shown[prev];
@@ -339,11 +345,11 @@ impl Note {
         });
         let depth = if outdent { shown.depth.saturating_sub(1) } else { (shown.depth + 1).min(deepest) };
         if depth == shown.depth {
-            return self.at(at, within, false);
+            return self.at(at, within);
         }
         let kind = shown.kind.clone();
         self.apply(vec![Edit::Retype { at, kind, depth }]);
-        self.at(at, within, true)
+        self.at(at, within)
     }
 
     pub fn shortcut(&mut self, caret: usize, typed: char) -> Option<Change> {
@@ -361,14 +367,14 @@ impl Note {
                     Edit::Retype { at, kind: Kind::Rule, depth },
                     Edit::Insert { at: at + 1, kind: Kind::Paragraph, depth, spans: Vec::new() },
                 ]);
-                return Some(self.at(at + 1, 0, true));
+                return Some(self.at(at + 1, 0));
             }
             (' ', _) => trigger(before)?,
             _ => return None,
         };
         let rest = cut(shown.spans.clone(), within, usize::MAX);
         self.apply(vec![Edit::Text { at, spans: rest }, Edit::Retype { at, kind, depth }]);
-        Some(self.at(at, 0, true))
+        Some(self.at(at, 0))
     }
 
     pub fn toggle(&mut self, mark: Mark, from: usize, to: usize) -> Option<Change> {
@@ -399,7 +405,7 @@ impl Note {
         let pieces = self.pieces(from, to);
         let on = !pieces.iter().all(|(at, range)| cut(self.shown[*at].spans.clone(), range.start, range.end).iter().all(|span| has(&span.style)));
         self.restyle(pieces, |span| set(&mut span.style, on));
-        Some(Change { anchor: from, caret: to, restyle: true })
+        Some(Change { anchor: from, caret: to })
     }
 
     pub fn link(&mut self, from: usize, to: usize, href: &str) -> Option<Change> {
@@ -410,7 +416,7 @@ impl Note {
         let href = href.trim();
         let pieces = self.pieces(from, to);
         self.restyle(pieces, |span| span.link = (!href.is_empty()).then(|| href.to_string()));
-        Some(Change { anchor: from, caret: to, restyle: true })
+        Some(Change { anchor: from, caret: to })
     }
 
     pub fn link_at(&self, offset: usize) -> Option<String> {
@@ -430,7 +436,7 @@ impl Note {
         let Kind::Task(done) = self.shown[at].kind else { return None };
         let depth = self.shown[at].depth;
         self.apply(vec![Edit::Retype { at, kind: Kind::Task(!done), depth }]);
-        Some(self.at(at, usize::MAX, true))
+        Some(self.at(at, usize::MAX))
     }
 
     pub fn choose(&mut self, at: usize, query: Range<usize>, choice: Choice) -> Change {
@@ -444,7 +450,7 @@ impl Note {
             Choice::Text(kind) => {
                 edits.push(Edit::Retype { at, kind, depth });
                 self.apply(edits);
-                return self.at(at, query.start, true);
+                return self.at(at, query.start);
             }
             Choice::Rule => Kind::Rule,
             Choice::Table => Kind::Table { align: vec![Align::None; 2], rows: vec![vec![cell("Column 1"), cell("Column 2")], vec![Vec::new(), Vec::new()]] },
@@ -459,7 +465,7 @@ impl Note {
         edits.push(Edit::Insert { at: place, kind: block, depth, spans: Vec::new() });
         edits.push(Edit::Insert { at: place + 1, kind: Kind::Paragraph, depth, spans: Vec::new() });
         self.apply(edits);
-        self.at(place + 1, 0, true)
+        self.at(place + 1, 0)
     }
 
     pub fn edit_cell(&mut self, at: usize, row: usize, column: usize, text: &str) -> Option<Change> {
@@ -472,7 +478,7 @@ impl Note {
         *target = cell(text);
         let (kind, depth) = (Kind::Table { align: align.clone(), rows }, self.shown[at].depth);
         self.apply(vec![Edit::Retype { at, kind, depth }]);
-        Some(self.at(at, 0, true))
+        Some(self.at(at, 0))
     }
 
     pub fn copy(&self, from: usize, to: usize) -> String {
@@ -509,7 +515,7 @@ impl Note {
                 spans.extend(pasted);
                 spans.extend(cut(shown.spans.clone(), within, usize::MAX));
                 self.set_spans(at, tidy(spans));
-                self.at(at, within + length, true)
+                self.at(at, within + length)
             }
             (Class::Inline, None) => {
                 let mut edits = Vec::new();
@@ -526,7 +532,7 @@ impl Note {
                 }
                 self.apply(edits);
                 let last = if within == 0 { at + count - 1 } else { at + count };
-                self.at(last, usize::MAX, true)
+                self.at(last, usize::MAX)
             }
         }
     }
@@ -578,18 +584,18 @@ impl Note {
         self.rebuild();
     }
 
-    fn at(&self, at: usize, within: usize, restyle: bool) -> Change {
+    fn at(&self, at: usize, within: usize) -> Change {
         let caret = self.offset(at.min(self.shown.len() - 1), within);
-        Change { anchor: caret, caret, restyle }
+        Change { anchor: caret, caret }
     }
 
     fn at_start_or_end(&self, at: usize) -> Change {
-        if at < self.shown.len() { self.at(at, 0, true) } else { self.at(at, usize::MAX, true) }
+        if at < self.shown.len() { self.at(at, 0) } else { self.at(at, usize::MAX) }
     }
 
     fn rebuild(&mut self) {
         let model = &self.model;
-        self.shown = model
+        let shown = model
             .blocks()
             .iter()
             .enumerate()
@@ -599,10 +605,15 @@ impl Note {
                 Shown { tokens: tokens(&block.kind, &text), kind: block.kind.clone(), depth: block.depth, spans, text, ordinal: 0 }
             })
             .collect();
+        let old = std::mem::replace(&mut self.shown, shown);
         if self.shown.is_empty() {
             self.shown.push(Shown { kind: Kind::Paragraph, depth: 0, spans: Vec::new(), text: String::new(), ordinal: 0, tokens: Vec::new() });
         }
         self.reindex();
+        let same = old.iter().zip(&self.shown).take_while(|(a, b)| a == b).count();
+        let tail = old[same..].iter().rev().zip(self.shown[same..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let changed = self.first_line(same)..self.first_line(self.shown.len() - tail);
+        self.restyled = hull(std::mem::replace(&mut self.restyled, 0..0), changed);
     }
 
     fn reindex(&mut self) {
@@ -634,6 +645,16 @@ impl Note {
                 start = end + 1;
             }
         }
+    }
+}
+
+pub fn hull(a: Range<usize>, b: Range<usize>) -> Range<usize> {
+    if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.start.min(b.start)..a.end.max(b.end)
     }
 }
 
@@ -857,6 +878,19 @@ mod tests {
         let mut note = Note::new("- [ ] a\n- [ ] b\n".into());
         note.check(1).unwrap();
         assert_eq!(note.markdown(), "- [ ] a\n- [x] b\n");
+    }
+
+    #[test]
+    fn a_change_to_the_model_alone_reports_just_the_lines_it_restyled() {
+        let mut note = Note::new("Intro\n\n- [ ] a\n- [ ] b\n\n- x\n- y\n\nEnd\n".into());
+        note.check(2).unwrap();
+        assert_eq!(note.take_restyled(), 2..3);
+        assert_eq!(note.take_restyled(), 0..0);
+        note.choose(0, 0..0, Choice::Text(Kind::Heading(1)));
+        assert_eq!(note.take_restyled(), 0..1);
+        note.indent(note.offset(4, 0), false);
+        assert_eq!(note.markdown(), "# Intro\n\n- [ ] a\n- [x] b\n\n- x\n  - y\n\nEnd\n");
+        assert_eq!(note.take_restyled(), 4..5);
     }
 
     #[test]
