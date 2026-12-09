@@ -8,6 +8,7 @@ mod docx {
 }
 mod format;
 mod icons;
+mod markdown;
 mod pdf;
 mod recent;
 mod register;

@@ -14,6 +14,7 @@ use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, Pro
 
 use crate::docx;
 use crate::format::Format;
+use crate::markdown;
 use crate::pptx::deck::{Deck, read_deck};
 use crate::pdf;
 use crate::recent::{self, Recent};
@@ -77,6 +78,7 @@ pub enum Document {
     Word(docx::view::Reader),
     Deck(Deck),
     Pdf,
+    Markdown(markdown::doc::Source),
 }
 
 impl Document {
@@ -86,20 +88,21 @@ impl Document {
             Document::Word(_) => Format::Docx,
             Document::Deck(_) => Format::Pptx,
             Document::Pdf => Format::Pdf,
+            Document::Markdown(_) => Format::Markdown,
         }
     }
 
     fn undo_depth(&self) -> usize {
         match self {
             Document::Workbook(doc) => doc.wb.history_state().undo_depth,
-            Document::Word(_) | Document::Deck(_) | Document::Pdf => 0,
+            Document::Word(_) | Document::Deck(_) | Document::Pdf | Document::Markdown(_) => 0,
         }
     }
 
     fn save(&self) -> Result<Vec<u8>, String> {
         match self {
             Document::Workbook(doc) => doc.wb.save().map_err(|e| e.to_string()),
-            Document::Word(_) | Document::Deck(_) | Document::Pdf => Err(format!("Offlet can't save {} files yet", self.format().kind())),
+            Document::Word(_) | Document::Deck(_) | Document::Pdf | Document::Markdown(_) => Err(format!("Offlet can't save {} files yet", self.format().kind())),
         }
     }
 }
@@ -165,7 +168,7 @@ pub fn file_name(path: &Path) -> String {
 }
 
 fn unsupported(name: &str, path: &Path) -> Problem {
-    let opens = "Offlet opens .xlsx, .docx, .pptx and .pdf files.";
+    let opens = "Offlet opens .xlsx, .docx, .pptx, .pdf and .md files.";
     let body = match Format::older_kind_of(path) {
         Some(format) => format!("{opens} Save it as .{} in the app that made it, then open it here.", format.extension()),
         None => opens.into(),
@@ -264,6 +267,10 @@ impl App {
         Ref::filter_map(self.document()?, |d| if let Document::Deck(deck) = d { Some(deck) } else { None }).ok()
     }
 
+    pub fn markdown(&self) -> Option<Ref<'_, markdown::doc::Source>> {
+        Ref::filter_map(self.document()?, |d| if let Document::Markdown(source) = d { Some(source) } else { None }).ok()
+    }
+
     pub fn sheet_id(&self) -> SheetId {
         SheetId(self.sheet.get())
     }
@@ -306,6 +313,7 @@ impl App {
             Some(Format::Pptx) => self.load(path, read_deck, App::show_deck),
             Some(Format::Pdf) => self.load(path, pdf::read, App::show_pdf),
             Some(Format::Docx) => self.load(path, docx::view::read, docx::view::show),
+            Some(Format::Markdown) => self.load(path, markdown::doc::read, markdown::view::show),
             None => self.fail(unsupported(&name, &path)),
         }
     }
