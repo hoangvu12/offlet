@@ -9,8 +9,9 @@ use crate::format::Format;
 use crate::theme;
 
 pub fn show(app: &App, source: Source, path: PathBuf) {
+    let notice = source.read_only.then(|| "This file isn't valid UTF-8, so Offlet opened it read-only".to_string());
     app.install(path, Document::Markdown(source));
-    app.notice.set(None);
+    app.notice.set(notice);
     app.page.set(Page::Viewer(Format::Markdown));
 }
 
