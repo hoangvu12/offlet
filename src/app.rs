@@ -76,6 +76,7 @@ pub struct Doc {
 pub enum Document {
     Workbook(Box<Doc>),
     Word(docx::view::Reader),
+    WordPages(Rc<RefCell<docx::pages::Pages>>),
     Deck(Deck),
     Pdf,
     Markdown(Rc<RefCell<markdown::view::Markdown>>),
@@ -85,7 +86,7 @@ impl Document {
     fn format(&self) -> Format {
         match self {
             Document::Workbook(_) => Format::Xlsx,
-            Document::Word(_) => Format::Docx,
+            Document::Word(_) | Document::WordPages(_) => Format::Docx,
             Document::Deck(_) => Format::Pptx,
             Document::Pdf => Format::Pdf,
             Document::Markdown(_) => Format::Markdown,
@@ -96,7 +97,7 @@ impl Document {
         match self {
             Document::Workbook(doc) => doc.wb.history_state().undo_depth,
             Document::Markdown(md) => md.borrow().state(),
-            Document::Word(_) | Document::Deck(_) | Document::Pdf => 0,
+            Document::Word(_) | Document::WordPages(_) | Document::Deck(_) | Document::Pdf => 0,
         }
     }
 
@@ -105,7 +106,7 @@ impl Document {
             Document::Workbook(doc) => doc.wb.save().map_err(|e| e.to_string()),
             Document::Markdown(md) if md.borrow().source.read_only => Err("this file isn't valid UTF-8, so Offlet can't save it".into()),
             Document::Markdown(md) => Ok(md.borrow().bytes()),
-            Document::Word(_) | Document::Deck(_) | Document::Pdf => Err(format!("Offlet can't save {} files yet", self.format().kind())),
+            Document::Word(_) | Document::WordPages(_) | Document::Deck(_) | Document::Pdf => Err(format!("Offlet can't save {} files yet", self.format().kind())),
         }
     }
 
@@ -273,6 +274,13 @@ impl App {
 
     pub fn reader(&self) -> Option<Ref<'_, docx::view::Reader>> {
         Ref::filter_map(self.document()?, |d| if let Document::Word(reader) = d { Some(reader) } else { None }).ok()
+    }
+
+    pub fn word_pages(&self) -> Option<Rc<RefCell<docx::pages::Pages>>> {
+        match &*self.document()? {
+            Document::WordPages(pages) => Some(pages.clone()),
+            _ => None,
+        }
     }
 
     pub fn reader_mut(&self) -> Option<RefMut<'_, docx::view::Reader>> {

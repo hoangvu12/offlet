@@ -3132,6 +3132,7 @@ dependencies = [
 name = "offlet"
 version = "0.2.2"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-docx",
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
@@ -3154,6 +3155,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tiny-skia 0.12.0",
+ "unicode-segmentation",
  "ureq",
  "windows-sys 0.61.2",
  "winreg",

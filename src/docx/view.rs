@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,6 +13,8 @@ use zgx::scene::{Color, Rect};
 use zgx::style::ObjectFit;
 use zgx::theme::Themes;
 
+use super::host::{Host, Update};
+use super::pages::{self, Pages};
 use super::render::{Job, Renderer, Rendered};
 use crate::app::{self, App, Page as Screen, Problem};
 use crate::format::Format;
@@ -86,8 +89,16 @@ impl Reader {
     }
 }
 
-pub fn read(bytes: &[u8], name: &str) -> Result<Document, Problem> {
-    Document::open(bytes).map_err(|error| {
+pub enum Opened {
+    Pages(Host, Box<Update>),
+    Pictures(Box<Document>),
+}
+
+pub fn read(bytes: &[u8], name: &str) -> Result<Opened, Problem> {
+    if let Ok((host, update)) = Host::open(bytes.to_vec()) {
+        return Ok(Opened::Pages(host, Box::new(update)));
+    }
+    Document::open(bytes).map(|document| Opened::Pictures(Box::new(document))).map_err(|error| {
         let body = match error {
             Error::Parse(_) | Error::NotAWordDocument(_) => "It may be password-protected or damaged. Offlet can't open protected files yet; remove the password in the app that set it, then try again.".into(),
             other => other.to_string(),
@@ -96,7 +107,28 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Document, Problem> {
     })
 }
 
-pub fn show(app: &App, document: Document, path: PathBuf) {
+pub fn show(app: &App, opened: Opened, path: PathBuf) {
+    let document = match opened {
+        Opened::Pictures(document) => *document,
+        Opened::Pages(host, update) => {
+            let pages = Rc::new(RefCell::new(Pages::new(host, *update)));
+            app.install(path, app::Document::WordPages(pages.clone()));
+            let (wake, mut woken) = zgx::task::latest::<()>();
+            pages.borrow().host().on_update(move || {
+                wake.send(());
+            });
+            let absorbing = app.clone();
+            app.tasks.spawn(async move {
+                while woken.recv().await.is_some() {
+                    absorb_pages(&absorbing);
+                }
+            });
+            app.scroll.set((0., 0.));
+            app.notice.set(None);
+            app.page.set(Screen::Viewer(Format::Docx));
+            return;
+        }
+    };
     let (wake, mut woken) = zgx::task::latest::<()>();
     let reader = Reader { renderer: Renderer::start(document, wake), pages: Vec::new(), count: None, asked: Vec::new() };
     app.install(path, app::Document::Word(reader));
@@ -109,6 +141,20 @@ pub fn show(app: &App, document: Document, path: PathBuf) {
     app.scroll.set((0., 0.));
     app.notice.set(None);
     app.page.set(Screen::Viewer(Format::Docx));
+}
+
+fn absorb_pages(app: &App) {
+    let Some(pages) = app.word_pages() else { return };
+    loop {
+        let Some(update) = pages.borrow().host().try_next() else { break };
+        match update {
+            Ok(update) => pages.borrow_mut().absorb(update),
+            Err(error) => {
+                app.notice.set(Some(format!("Couldn't lay out the document: {error}")));
+            }
+        }
+        app.revision.set(app.revision.get().wrapping_add(1));
+    }
 }
 
 fn absorb(app: &App) {
@@ -140,6 +186,10 @@ fn page_label(app: &App) -> View {
         app.revision.get();
         let (_, y) = app.scroll.get();
         let middle = y + app.viewport.get().1 / app.zoom.get() / 2.;
+        if let Some(pages) = app.word_pages() {
+            let pages = pages.borrow();
+            return format!("Page {} of {}", pages.page_at(middle) + 1, pages.page_count());
+        }
         let reader = app.reader();
         let Some(reader) = reader.as_ref().filter(|r| !r.pages.is_empty()) else { return String::new() };
         let at = reader.page_at(middle) + 1;
@@ -269,7 +319,10 @@ pub fn viewer(app: &App, themes: Rc<Themes>) -> View {
     column()
         .w_full()
         .h_full()
-        .child(div().grow().min_h(0.).w_full().child(pages(app, themes)))
+        .child(div().grow().min_h(0.).w_full().child(match app.word_pages() {
+            Some(document) => pages::viewer(app, document, themes),
+            None => pages(app, themes),
+        }))
         .child(div().w_full().h(1.).bg(theme::hairline()))
         .child(
             row()
