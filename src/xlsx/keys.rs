@@ -309,6 +309,7 @@ pub fn ready_key(app: &App, key: &Key, m: Modifiers) -> bool {
         (Key::Delete, _) => app.clear_selection(),
         (Key::Backspace, _) if control => app.reveal(s.cell.0, s.cell.1),
         (Key::Backspace, _) => app.begin_edit(Some(String::new())),
+        (_, "=") if alt && !control => app.autosum(),
         _ if !control => return false,
         (_, "a") => app.select_all(),
         (_, "*" | "8") if shift => app.select_region(),

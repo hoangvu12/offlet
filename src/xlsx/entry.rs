@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use betteroffice_xlsx::{CellInput, CellRange, CellRef, StylePatch, TextWrapping, translate_formula};
 use zgx::compose::NodeHandle;
 use zgx::compose::prelude::*;
@@ -6,8 +8,9 @@ use zgx::reactive::Signal;
 use zgx::widgets::Ui;
 
 use super::format::bounded;
+use super::formula;
 use super::keys::{Step, ready_key};
-use crate::app::{App, options};
+use crate::app::{App, Selection, options};
 use crate::theme;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,15 +19,39 @@ pub enum Mode {
     Edit,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pointer {
+    pub span: Range<usize>,
+    pub sheet: u32,
+    pub anchor: (u32, u32),
+    pub extent: (u32, u32),
+    pub input: String,
+}
+
 #[derive(Clone)]
 pub struct Entry {
     pub mode: Signal<Mode>,
     pub end: Signal<bool>,
+    pub origin: Signal<(u32, Selection)>,
+    pub pointer: Signal<Option<Pointer>>,
+    pub field: Signal<Field>,
+    pub caret: Signal<usize>,
+    pub pick: Signal<usize>,
+    pub dismissed: Signal<Option<String>>,
 }
 
 impl Entry {
     pub fn new(ui: &Ui) -> Self {
-        Self { mode: ui.signal(Mode::Edit), end: ui.signal(false) }
+        Self {
+            mode: ui.signal(Mode::Edit),
+            end: ui.signal(false),
+            origin: ui.signal((0, Selection::default())),
+            pointer: ui.signal(None),
+            field: ui.signal(Field::Cell),
+            caret: ui.signal(0),
+            pick: ui.signal(0),
+            dismissed: ui.signal(None),
+        }
     }
 }
 
@@ -42,7 +69,7 @@ fn shifted(text: &str, origin: CellRef, at: CellRef) -> String {
 }
 
 impl App {
-    fn field(&self, field: Field) -> Option<NodeHandle> {
+    pub fn field(&self, field: Field) -> Option<NodeHandle> {
         let nodes = self.nodes.borrow();
         match field {
             Field::Cell => nodes.editor.clone(),
@@ -50,22 +77,49 @@ impl App {
         }
     }
 
-    pub fn type_text(&self, field: Field, text: &str) {
-        let Some(handle) = self.field(field) else { return };
-        let (anchor, focus) = handle.selection().unwrap_or_default();
-        let (from, to) = (anchor.min(focus), anchor.max(focus));
-        let mut value = self.input.get();
-        if to > value.len() || !value.is_char_boundary(from) || !value.is_char_boundary(to) {
-            return;
+    pub fn start_entry(&self, mode: Mode) {
+        self.entry.mode.set(mode);
+        self.entry.origin.set((self.sheet.get(), self.selection.get()));
+        self.entry.pointer.set(None);
+        self.entry.dismissed.set(None);
+        self.editing.set(true);
+    }
+
+    pub fn caret(&self) -> usize {
+        self.field(self.entry.field.get()).and_then(|h| h.selection()).map_or_else(|| self.input.with(String::len), |(_, focus)| focus)
+    }
+
+    pub fn put_caret(&self, at: usize) {
+        if let Some(handle) = self.field(self.entry.field.get()) {
+            handle.set_selection(at, at);
         }
-        value.replace_range(from..to, text);
+        self.entry.caret.set(at);
+    }
+
+    pub fn replace_input(&self, span: Range<usize>, with: &str) -> Option<Range<usize>> {
+        let mut value = self.input.get();
+        if span.end > value.len() || !value.is_char_boundary(span.start) || !value.is_char_boundary(span.end) {
+            return None;
+        }
+        value.replace_range(span.clone(), with);
         self.input.set(value);
-        handle.set_selection(from + text.len(), from + text.len());
+        let placed = span.start..span.start + with.len();
+        self.put_caret(placed.end);
+        Some(placed)
+    }
+
+    fn type_text(&self, text: &str) {
+        let handle = self.field(self.entry.field.get());
+        let (anchor, focus) = handle.and_then(|h| h.selection()).unwrap_or_default();
+        self.entry.pointer.set(None);
+        self.replace_input(anchor.min(focus)..anchor.max(focus), text);
     }
 
     fn finish(&self, then: impl FnOnce(&App)) {
         let wraps = self.input.with(|text| text.contains('\n'));
-        self.commit_edit();
+        if !self.commit_edit() {
+            return;
+        }
         if wraps {
             self.patch_style(StylePatch { text_wrapping: Some(TextWrapping::Wrap), ..Default::default() });
         }
@@ -73,7 +127,8 @@ impl App {
     }
 
     fn fill_entry(&self) {
-        let text = self.input.get();
+        let Some(text) = self.checked_entry() else { return };
+        self.return_to_origin();
         let s = self.selection.get();
         let origin = CellRef::new(s.cell.0, s.cell.1);
         let (r0, r1) = s.rows();
@@ -93,10 +148,36 @@ impl App {
         self.focus_grid();
     }
 
-    fn entry_key(&self, field: Field, key: &Key, m: Modifiers) -> bool {
-        let entering = self.entry.mode.get() == Mode::Enter;
+    fn suggestion_key(&self, key: &Key, m: Modifiers) -> bool {
+        let count = self.suggestions().len();
+        if count == 0 || m.control || m.alt {
+            return false;
+        }
+        let pick = self.entry.pick.get().min(count - 1);
         match key {
-            Key::Enter if m.alt => self.type_text(field, "\n"),
+            Key::ArrowDown => self.entry.pick.set((pick + 1) % count),
+            Key::ArrowUp => self.entry.pick.set((pick + count - 1) % count),
+            Key::Tab => {
+                self.accept_suggestion(pick);
+                return true;
+            }
+            Key::Escape => self.entry.dismissed.set(Some(self.input.get())),
+            _ => return false,
+        };
+        true
+    }
+
+    fn entry_key(&self, key: &Key, m: Modifiers) -> bool {
+        if self.suggestion_key(key, m) {
+            return true;
+        }
+        let entering = self.entry.mode.get() == Mode::Enter;
+        let arrow = Step::of(key).filter(|_| !m.alt);
+        if arrow.is_none() && !matches!(key, Key::Function(4)) {
+            self.entry.pointer.set(None);
+        }
+        match key {
+            Key::Enter if m.alt => self.type_text("\n"),
             Key::Enter if m.control => self.fill_entry(),
             Key::Enter => self.finish(|app| app.step_within(true, m.shift)),
             Key::Tab if !m.control && !m.alt => self.finish(|app| app.step_within(false, m.shift)),
@@ -104,15 +185,17 @@ impl App {
             Key::Function(2) => {
                 self.entry.mode.set(if entering { Mode::Edit } else { Mode::Enter });
             }
-            Key::Character(c) if m.control && c == ":" => self.type_text(field, &self.now_text(true)),
-            Key::Character(c) if m.control && c == ";" => self.type_text(field, &self.now_text(m.shift)),
+            Key::Function(4) => self.toggle_absolute(),
+            Key::Character(c) if m.control && c == ":" => self.type_text(&self.now_text(true)),
+            Key::Character(c) if m.control && c == ";" => self.type_text(&self.now_text(m.shift)),
             Key::PageUp | Key::PageDown if entering && !m.control => {
                 let key = key.clone();
                 self.finish(move |app| {
                     ready_key(app, &key, m);
                 })
             }
-            _ if entering && !m.alt && Step::of(key).is_some() => {
+            _ if arrow.is_some() && self.can_point(entering) => self.point_key(key, m),
+            _ if entering && arrow.is_some() => {
                 let key = key.clone();
                 self.finish(move |app| {
                     ready_key(app, &key, m);
@@ -128,13 +211,18 @@ pub fn editor_keys(app: &App, field: Field) -> impl FnMut(&mut zgx::input::Event
     let app = app.clone();
     move |e| {
         match &e.event {
-            InputEvent::Focus if field == Field::Bar || !app.editing.get() => {
-                app.entry.mode.set(Mode::Edit);
-                app.editing.set(true);
+            InputEvent::Focus => {
+                app.entry.field.set(field);
+                if !app.editing.get() {
+                    app.start_entry(Mode::Edit);
+                } else if field == Field::Bar {
+                    app.entry.mode.set(Mode::Edit);
+                }
                 return;
             }
             InputEvent::PointerDown { .. } if app.editing.get() => {
                 app.entry.mode.set(Mode::Edit);
+                app.entry.pointer.set(None);
                 return;
             }
             _ => {}
@@ -143,22 +231,37 @@ pub fn editor_keys(app: &App, field: Field) -> impl FnMut(&mut zgx::input::Event
             return;
         }
         let InputEvent::KeyDown { key, modifiers, .. } = &e.event else { return };
-        if app.entry_key(field, key, *modifiers) {
+        if app.entry_key(key, *modifiers) {
             e.prevent_default();
             e.stop_propagation();
         }
     }
 }
 
+pub fn caret_follower(app: &App, field: Field) -> impl FnMut(zgx::widgets::Caret) + 'static {
+    let app = app.clone();
+    move |caret| {
+        if app.entry.field.get() == field {
+            app.entry.caret.set(caret.focus);
+        }
+    }
+}
+
+pub fn highlight(line: &str, _: u32) -> (zgx::widgets::LineSpans, u32) {
+    let spans = formula::references(line).into_iter().map(|r| (r.span, zgx::widgets::SpanStyle::from(super::point::reference_color(r.color)))).collect();
+    (spans, 0)
+}
+
 pub fn mode_label(app: &App) -> View {
-    let (editing, mode, end) = (app.editing.clone(), app.entry.mode.clone(), app.entry.end.clone());
+    let app = app.clone();
     text_signal(move || {
-        let mode = match (editing.get(), mode.get()) {
-            (false, _) => "Ready",
-            (true, Mode::Enter) => "Enter",
-            (true, Mode::Edit) => "Edit",
+        let mode = match (app.editing.get(), app.entry.mode.get(), app.pointer().is_some()) {
+            (false, _, _) => "Ready",
+            (true, _, true) => "Point",
+            (true, Mode::Enter, _) => "Enter",
+            (true, Mode::Edit, _) => "Edit",
         };
-        if end.get() { format!("{mode}   End mode") } else { mode.to_string() }
+        if app.entry.end.get() { format!("{mode}   End mode") } else { mode.to_string() }
     })
     .text_size(12.)
     .text_color(theme::muted())

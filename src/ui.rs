@@ -15,7 +15,7 @@ use crate::pdf;
 use crate::pdf::layout::step;
 use crate::theme;
 use crate::xlsx::geometry::cell_name;
-use crate::xlsx::entry::{Field, editor_keys, mode_label};
+use crate::xlsx::entry::{Field, caret_follower, editor_keys, highlight, mode_label};
 use crate::xlsx::grid::grid;
 use crate::xlsx::keys::ready_key;
 use crate::xlsx::sheets::sheet_tabs;
@@ -406,7 +406,9 @@ fn formula_bar(app: &App) -> View {
                 .justify_center()
                 .gap(2.)
                 .child(icon_button("Cancel edit", Icon::Close, 24., move || cancel.cancel_edit()))
-                .child(icon_button("Confirm edit", Icon::Check, 24., move || confirm.commit_edit()).text_color(theme::accent()))
+                .child(icon_button("Confirm edit", Icon::Check, 24., move || {
+                    confirm.commit_edit();
+                }).text_color(theme::accent()))
         } else {
             row().w_full().h_full().items_center().justify_center().child(text("fx").text_size(13.).text_color(theme::muted()))
         }
@@ -423,6 +425,8 @@ fn formula_bar(app: &App) -> View {
         .text_size(14.67)
         .text_color(theme::ink())
         .on_mount(move |handle| bar.borrow_mut().bar = Some(handle))
+        .span_highlighter(highlight)
+        .on_caret(caret_follower(app, Field::Bar))
         .on_event(editor_keys(app, Field::Bar));
     column()
         .w_full()

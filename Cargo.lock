@@ -3135,6 +3135,7 @@ dependencies = [
  "betteroffice-docx",
  "betteroffice-pptx",
  "betteroffice-xlsx",
+ "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-render",
  "clipboard-win",
