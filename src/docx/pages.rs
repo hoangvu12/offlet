@@ -13,7 +13,8 @@ use zgx::reactive::Signal;
 use zgx::scene::{CanvasView, Color, Rect};
 use zgx::theme::Themes;
 
-use super::engine::{Change, Engine, Layout, Selection};
+use super::clipboard;
+use super::engine::{Change, ClipParagraph, Engine, Layout, Selection};
 use super::host::{Host, Update};
 use super::paint::{Glyphs, Images, paint_page};
 use crate::app::App;
@@ -53,6 +54,7 @@ pub struct Pages {
     deferred: Vec<(Key, Modifiers, f32)>,
     saved_job: u64,
     dropped: Vec<String>,
+    copied: Option<(String, Vec<ClipParagraph>)>,
 }
 
 impl Pages {
@@ -76,6 +78,7 @@ impl Pages {
             deferred: Vec::new(),
             saved_job: 0,
             dropped: Vec::new(),
+            copied: None,
         };
         pages.glyphs.add(update.outlines);
         pages.place_pages();
@@ -168,6 +171,33 @@ impl Pages {
             self.key(&key, modifiers, screen);
         }
         true
+    }
+
+    fn copy(&mut self, cut: bool) -> Result<Option<(String, String)>, String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.edit(move |engine| {
+            let _ = sender.send(if cut { engine.cut() } else { engine.copy() });
+            Ok(())
+        });
+        let copied = receiver.recv().map_err(|_| "the Word engine stopped".to_owned())??;
+        if copied.is_empty() {
+            return Ok(None);
+        }
+        let text = clipboard::plain(&copied);
+        let html = clipboard::html(&copied);
+        self.copied = Some((text.clone(), copied));
+        Ok(Some((text, html)))
+    }
+
+    fn paste(&mut self, text: String, html: Option<String>) {
+        let (paragraphs, exact) = match &self.copied {
+            Some((copied, paragraphs)) if clipboard::same_text(copied, &text) => (paragraphs.clone(), true),
+            _ => match html.map(|html| clipboard::from_html(&html)).filter(|pasted| !pasted.is_empty()) {
+                Some(pasted) => (pasted, false),
+                None => (clipboard::from_text(&text), false),
+            },
+        };
+        self.edit(move |engine| engine.paste(paragraphs, exact));
     }
 
     pub fn select_all(&mut self) {
@@ -549,7 +579,26 @@ fn keys(
                 document.select_all();
                 true
             }
-            (_, "c" | "x" | "v") if ctrl => true,
+            (_, "c" | "x") if ctrl => {
+                copy(&app, &mut document, character == "x");
+                true
+            }
+            (Key::Insert, _) if ctrl => {
+                copy(&app, &mut document, false);
+                true
+            }
+            (Key::Delete, _) if shift => {
+                copy(&app, &mut document, true);
+                true
+            }
+            (_, "v") if ctrl => {
+                paste(&app, &mut document);
+                true
+            }
+            (Key::Insert, _) if shift => {
+                paste(&app, &mut document);
+                true
+            }
             (Key::Backspace, _) => {
                 document.edit(move |engine| engine.backspace(ctrl));
                 true
@@ -559,9 +608,7 @@ fn keys(
                 true
             }
             (Key::Enter, _) => {
-                if !shift {
-                    document.edit(Engine::enter);
-                }
+                document.edit(move |engine| if shift { engine.line_break() } else { engine.enter() });
                 true
             }
             (Key::Tab, _) if !ctrl => {
@@ -585,6 +632,24 @@ fn keys(
             e.stop_propagation();
         }
     }
+}
+
+fn copy(app: &App, pages: &mut Pages, cut: bool) {
+    let Some(platform) = app.nodes.borrow().platform.clone() else { return };
+    match pages.copy(cut) {
+        Ok(Some((text, html))) => {
+            platform.0.set_clipboard_rich_text(text, html);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            app.notice.set(Some(format!("Couldn't copy: {error}")));
+        }
+    }
+}
+
+fn paste(app: &App, pages: &mut Pages) {
+    let Some(text) = app.nodes.borrow().platform.clone().and_then(|platform| platform.0.clipboard_text()) else { return };
+    pages.paste(text, crate::xlsx::html::clipboard_html());
 }
 
 fn page_view(app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize) -> View {

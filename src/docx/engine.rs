@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
 use docx_edit::{
-    DocUndoManager, EditCtx, EditingDoc, EngineSession, FormatPolicy, GeometryRead, Loc,
-    MergeDirection, SegmentContent, StoryRange,
+    DocUndoManager, EditCtx, EditingDoc, EngineSession, FormatPolicy, GeometryRead, ListKind, Loc,
+    MergeDirection, ParaAttrDelta, ParaSelector, RichRun, SegmentContent, StoryRange,
 };
 use docx_layout::display_list::{DisplayList, DisplayPage, GlyphRunPrimitive, Primitive};
 use docx_layout::hit::{self, CaretRect, HitRegion, RangeRect, VerticalDirection};
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
+use yrs::Any;
 
 const BODY: &str = "body";
 const POSITION_KEYS: [&str; 4] = ["pmStart", "pmEnd", "docStart", "docEnd"];
@@ -35,6 +36,20 @@ pub struct Engine {
 }
 
 pub type Selection = (Loc, Loc);
+
+pub type Attrs = BTreeMap<String, Any>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    Text(String, Attrs),
+    Break,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClipParagraph {
+    pub pieces: Vec<Piece>,
+    pub list: Option<ListKind>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
@@ -334,6 +349,105 @@ impl Engine {
             para: split.second_para_id,
             offset: 0,
         });
+        Ok(())
+    }
+
+    pub fn line_break(&mut self) -> Result<(), String> {
+        let at = self.take_selection()?;
+        self.flush()?;
+        self.history.add_undo_barrier();
+        let doc = self.engine.doc();
+        let position = doc.locate(&at).map_err(|e| e.to_string())?;
+        doc.insert_hard_break(&edit_ctx(), position).map_err(|e| e.to_string())?;
+        self.change = Some(Change::Edited);
+        self.relayout()?;
+        self.put(Loc { offset: at.offset + 1, ..at });
+        Ok(())
+    }
+
+    pub fn copy(&mut self) -> Result<Vec<ClipParagraph>, String> {
+        self.flush()?;
+        let Some((anchor, head)) = self.selection.clone().filter(|(anchor, head)| anchor != head) else {
+            return Ok(Vec::new());
+        };
+        let (from, to) = match self.layout.order(&anchor, &head).is_le() {
+            true => (anchor, head),
+            false => (head, anchor),
+        };
+        let outline = &self.layout.outline;
+        let (first, last) = (outline.find(&from).ok_or("no such position")?, outline.find(&to).ok_or("no such position")?);
+        let mut stories: HashMap<&str, HashMap<String, (Vec<docx_edit::StorySegment>, Option<ListKind>)>> = HashMap::new();
+        let mut copied = Vec::new();
+        for (index, paragraph) in outline.0.iter().enumerate().take(last + 1).skip(first) {
+            if !stories.contains_key(paragraph.story.as_str()) {
+                stories.insert(&paragraph.story, story_paragraphs(self.engine.doc(), &paragraph.story)?);
+            }
+            let Some((segments, list)) = stories[paragraph.story.as_str()].get(&paragraph.para) else { continue };
+            let start = if index == first { from.offset } else { 0 };
+            let end = if index == last { to.offset } else { u32::MAX };
+            copied.push(ClipParagraph { pieces: pieces_between(segments, start, end), list: *list });
+        }
+        Ok(copied)
+    }
+
+    pub fn cut(&mut self) -> Result<Vec<ClipParagraph>, String> {
+        let copied = self.copy()?;
+        if !copied.is_empty() {
+            self.take_selection()?;
+        }
+        Ok(copied)
+    }
+
+    pub fn paste(&mut self, paragraphs: Vec<ClipParagraph>, exact: bool) -> Result<(), String> {
+        let mut at = self.take_selection()?;
+        self.flush()?;
+        self.history.add_undo_barrier();
+        let doc = self.engine.doc();
+        let ctx = edit_ctx();
+        let caret = if exact { Attrs::new() } else { caret_attrs(doc, &at)? };
+        let mut lists = Vec::new();
+        for (index, paragraph) in paragraphs.iter().enumerate() {
+            if index > 0 {
+                let position = doc.locate(&at).map_err(|e| e.to_string())?;
+                let split = doc.split_paragraph(&ctx, position, None).map_err(|e| e.to_string())?;
+                at = Loc { para: split.second_para_id, offset: 0, ..at };
+            }
+            for piece in &paragraph.pieces {
+                let position = doc.locate(&at).map_err(|e| e.to_string())?;
+                match piece {
+                    Piece::Break => {
+                        doc.insert_hard_break(&ctx, position).map_err(|e| e.to_string())?;
+                        at.offset += 1;
+                    }
+                    Piece::Text(text, overlay) => {
+                        let mut attrs = caret.clone();
+                        attrs.extend(overlay.iter().map(|(key, value)| (key.clone(), value.clone())));
+                        let link = attrs.remove("hyperlink");
+                        let length = text.encode_utf16().count() as u32;
+                        let range = StoryRange::new(at.story.clone(), position.index, position.index);
+                        doc.replace_range_rich(&ctx, range, &[RichRun { text: text.clone(), attrs }]).map_err(|e| e.to_string())?;
+                        if let Some(link) = link {
+                            let range = StoryRange::new(at.story.clone(), position.index, position.index + length);
+                            doc.set_hyperlink(&ctx, range, Some(link)).map_err(|e| e.to_string())?;
+                        }
+                        at.offset += length;
+                    }
+                }
+            }
+            if let Some(kind) = paragraph.list {
+                lists.push((at.para.clone(), kind));
+            }
+        }
+        for (para, kind) in lists {
+            let attrs = doc.ensure_list_definition(&ctx, &at.story, &para, kind).map_err(|e| e.to_string())?;
+            let mut other: BTreeMap<String, Option<Any>> = attrs.into_iter().map(|(key, value)| (key, Some(value))).collect();
+            other.insert("hangingIndent".to_owned(), Some(Any::Bool(true)));
+            let delta = ParaAttrDelta { other, ..ParaAttrDelta::default() };
+            doc.set_paragraph_attrs(&ctx, &ParaSelector::One(para), &delta).map_err(|e| e.to_string())?;
+        }
+        self.change = Some(Change::Edited);
+        self.relayout()?;
+        self.put(at);
         Ok(())
     }
 
@@ -709,6 +823,89 @@ fn story_texts(doc: &EditingDoc, story: &str) -> Result<HashMap<String, Vec<u16>
         }
     }
     Ok(texts)
+}
+
+type StoryParagraphs = HashMap<String, (Vec<docx_edit::StorySegment>, Option<ListKind>)>;
+
+fn story_paragraphs(doc: &EditingDoc, story: &str) -> Result<StoryParagraphs, String> {
+    let mut paragraphs = HashMap::new();
+    let mut segments = Vec::new();
+    for segment in doc.story_segments(story).map_err(|e| e.to_string())? {
+        match &segment.content {
+            SegmentContent::Pilcrow(properties) => {
+                let values = &properties.values;
+                let list = match (values.get("listIsBullet"), values.get("listMarker")) {
+                    (Some(Any::Bool(true)), _) => Some(ListKind::Bullet),
+                    (_, Some(Any::String(_))) => Some(ListKind::Numbered),
+                    _ => None,
+                };
+                paragraphs.insert(properties.para_id.clone(), (std::mem::take(&mut segments), list));
+            }
+            SegmentContent::OtherEmbed { kind, .. } if matches!(&**kind, "table" | "sdt") => {}
+            _ => segments.push(segment),
+        }
+    }
+    Ok(paragraphs)
+}
+
+fn pieces_between(segments: &[docx_edit::StorySegment], start: u32, end: u32) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for segment in segments {
+        let length = match &segment.content {
+            SegmentContent::Text(text) => text.encode_utf16().count() as u32,
+            _ => 1,
+        };
+        let (from, to) = (start.max(at), end.min(at + length));
+        if from < to && !segment.attributes.contains_key("del") {
+            match &segment.content {
+                SegmentContent::Text(text) => {
+                    let units: Vec<u16> = text.encode_utf16().collect();
+                    let text = String::from_utf16_lossy(&units[(from - at) as usize..(to - at) as usize]);
+                    let attrs = segment.attributes.iter().filter(|(key, _)| !key.starts_with('_') && *key != "ins").map(|(key, value)| (key.clone(), value.clone())).collect();
+                    pieces.push(Piece::Text(text, attrs));
+                }
+                SegmentContent::OtherEmbed { kind, .. } if kind == "break" => pieces.push(Piece::Break),
+                _ => {}
+            }
+        }
+        at += length;
+    }
+    pieces
+}
+
+fn caret_attrs(doc: &EditingDoc, at: &Loc) -> Result<Attrs, String> {
+    let paragraphs = story_paragraphs(doc, &at.story)?;
+    let Some((segments, _)) = paragraphs.get(&at.para) else { return Ok(Attrs::new()) };
+    let mut offset = 0;
+    let mut found = None;
+    for segment in segments {
+        let length = match &segment.content {
+            SegmentContent::Text(text) => {
+                if found.is_none() || offset < at.offset {
+                    found = Some(&segment.attributes);
+                }
+                text.encode_utf16().count() as u32
+            }
+            _ => 1,
+        };
+        offset += length;
+        if found.is_some() && offset >= at.offset {
+            break;
+        }
+    }
+    let Some(found) = found else { return Ok(Attrs::new()) };
+    let linked = found.contains_key("hyperlink");
+    let from_link = |value: &Any| matches!(value, Any::Map(map) if map.contains_key("inheritedHyperlink"));
+    Ok(found
+        .iter()
+        .filter(|(key, value)| {
+            !key.starts_with('_')
+                && !matches!(key.as_str(), "ins" | "del" | "hyperlink")
+                && !(linked && (*key == "runStyle" || from_link(value)))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect())
 }
 
 impl Layout {
@@ -1233,11 +1430,11 @@ fn font_chains(requirements: &str) -> Result<BTreeMap<String, Vec<u32>>, String>
 
 #[cfg(test)]
 mod tests {
-    use docx_edit::Loc;
+    use docx_edit::{ListKind, Loc};
     use docx_layout::display_list::{DisplayPage, Primitive};
     use docx_layout::hit::VerticalDirection;
 
-    use super::{Change, Engine, iso_time};
+    use super::{Change, ClipParagraph, Engine, Piece, iso_time};
 
     const WORDS: [&str; 12] = [
         "lorem", "ipsum", "dolor", "sit", "amet", "magna", "aliqua", "enim", "minim", "veniam",
@@ -1537,6 +1734,115 @@ mod tests {
         assert_eq!(engine.depth(), 0);
         let back = caret(&engine);
         assert!(engine.layout().caret(&back).is_some(), "{back:?}");
+    }
+
+    fn formatted() -> Engine {
+        let body = r#"<w:p w14:paraId="10000001"><w:r><w:t xml:space="preserve">Alpha </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>beta</w:t></w:r><w:r><w:t xml:space="preserve"> gamma</w:t></w:r></w:p><w:p w14:paraId="10000002"><w:r><w:t>Second</w:t></w:r></w:p>"#;
+        Engine::open(&crate::docx::sample::docx(body)).unwrap()
+    }
+
+    fn with(engine: &Engine, key: &str) -> Vec<String> {
+        engine
+            .engine
+            .doc()
+            .story_segments("body")
+            .unwrap()
+            .into_iter()
+            .filter_map(|segment| match segment.content {
+                docx_edit::SegmentContent::Text(text) if segment.attributes.get(key).is_some_and(|value| *value != yrs::Any::Bool(false)) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(copied: &[ClipParagraph]) -> Vec<String> {
+        copied
+            .iter()
+            .map(|paragraph| {
+                paragraph
+                    .pieces
+                    .iter()
+                    .map(|piece| match piece {
+                        Piece::Text(text, _) => text.as_str(),
+                        Piece::Break => "\n",
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn copied_paragraphs_paste_with_their_formatting_and_undo_in_one_step() {
+        let mut engine = formatted();
+        engine.select(at(2, 3), at(1, 3));
+
+        let copied = engine.copy().unwrap();
+        assert_eq!(texts(&copied), ["ha beta gamma", "Sec"]);
+        engine.select(at(2, 6), at(2, 6));
+        engine.paste(copied, true).unwrap();
+
+        assert_eq!(paragraphs(&mut engine), ["Alpha beta gamma", "Secondha beta gamma", "Sec"]);
+        assert_eq!(with(&engine, "bold"), ["beta", "beta"]);
+        assert_eq!(caret(&engine).offset, 3);
+        assert!(engine.undo(false).unwrap());
+        assert_eq!(paragraphs(&mut engine), ["Alpha beta gamma", "Second"]);
+    }
+
+    #[test]
+    fn cut_removes_the_selection_and_undo_brings_it_back() {
+        let mut engine = formatted();
+        engine.select(at(1, 0), at(1, 8));
+
+        assert_eq!(texts(&engine.cut().unwrap()), ["Alpha be"]);
+        assert_eq!(paragraphs(&mut engine), ["ta gamma", "Second"]);
+        assert_eq!(caret(&engine), at(1, 0));
+        assert!(engine.undo(false).unwrap());
+        assert_eq!(paragraphs(&mut engine), ["Alpha beta gamma", "Second"]);
+    }
+
+    #[test]
+    fn pasted_text_takes_the_formatting_at_the_caret() {
+        let mut engine = formatted();
+        engine.select(at(1, 8), at(1, 8));
+
+        engine.paste(crate::docx::clipboard::from_text("X\r\nY"), false).unwrap();
+
+        assert_eq!(paragraphs(&mut engine), ["Alpha beX", "Yta gamma", "Second"]);
+        assert_eq!(with(&engine, "bold"), ["beX", "Yta"]);
+        assert!(engine.undo(false).unwrap());
+        assert_eq!(paragraphs(&mut engine), ["Alpha beta gamma", "Second"]);
+    }
+
+    #[test]
+    fn pasted_html_brings_bold_links_and_lists() {
+        let mut engine = formatted();
+        engine.select(at(2, 6), at(2, 6));
+
+        let html = r#"<p><b>Big</b> <a href="https://example.com/">site</a></p><ul><li>one</li><li>two</li></ul>"#;
+        engine.paste(crate::docx::clipboard::from_html(html), false).unwrap();
+
+        assert_eq!(paragraphs(&mut engine), ["Alpha beta gamma", "SecondBig site", "one", "two"]);
+        assert_eq!(with(&engine, "bold"), ["beta", "Big"]);
+        assert_eq!(with(&engine, "hyperlink"), ["site"]);
+        engine.select(at(1, 0), engine.layout().last().unwrap());
+        let lists: Vec<_> = engine.copy().unwrap().iter().map(|paragraph| paragraph.list).collect();
+        assert_eq!(lists, [None, None, Some(ListKind::Bullet), Some(ListKind::Bullet)]);
+    }
+
+    #[test]
+    fn shift_enter_breaks_the_line_inside_the_paragraph() {
+        let mut engine = formatted();
+        engine.select(at(1, 5), at(1, 5));
+
+        engine.line_break().unwrap();
+
+        assert_eq!(caret(&engine), at(1, 6));
+        let caret_rect = engine.layout().caret(&at(1, 6)).unwrap();
+        assert!(caret_rect.y > engine.layout().caret(&at(1, 0)).unwrap().y);
+        engine.select(at(1, 0), at(1, 17));
+        assert_eq!(texts(&engine.copy().unwrap()), ["Alpha\n beta gamma"]);
+        assert!(engine.undo(false).unwrap());
+        assert_eq!(paragraphs(&mut engine), ["Alpha beta gamma", "Second"]);
     }
 
     #[test]
