@@ -107,13 +107,24 @@ impl Document {
             Document::Workbook(doc) => doc.wb.save().map_err(|e| e.to_string()),
             Document::Markdown(md) if md.borrow().source.read_only => Err("this file isn't valid UTF-8, so Offlet can't save it".into()),
             Document::Markdown(md) => Ok(md.borrow().bytes()),
-            Document::Word(_) | Document::WordPages(_) | Document::Deck(_) | Document::Pdf => Err(format!("Offlet can't save {} files yet", self.format().kind())),
+            Document::WordPages(pages) => pages.borrow_mut().save(),
+            Document::Word(_) | Document::Deck(_) | Document::Pdf => Err(format!("Offlet can't save {} files yet", self.format().kind())),
         }
     }
 
     fn saved(&self, bytes: &[u8]) {
         if let Document::Markdown(md) = self {
             md.borrow_mut().saved(bytes);
+        }
+    }
+
+    fn warning(&self) -> Option<String> {
+        match self {
+            Document::WordPages(pages) => {
+                let pages = pages.borrow();
+                (!pages.dropped().is_empty()).then(|| format!("Saved, but Offlet couldn't keep: {}", pages.dropped().join("; ")))
+            }
+            _ => None,
         }
     }
 
@@ -679,7 +690,7 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
         match self.write(path) {
             Ok(()) => {
                 self.mark_saved();
-                self.notice.set(None);
+                self.notice.set(self.document().and_then(|document| document.warning()));
             }
             Err(e) => {
                 self.notice.set(Some(format!("Couldn't save: {e}")));
@@ -710,7 +721,7 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
                     app.file_name.set(file_name(&path));
                     app.recents.set(recent::remember(&path));
                     app.mark_saved();
-                    app.notice.set(None);
+                    app.notice.set(app.document().and_then(|document| document.warning()));
                     app.show_title();
                 }
                 Err(e) => {

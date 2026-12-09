@@ -167,7 +167,8 @@ fn paragraph_difference(
                 ));
             }
         }
-        let (a, b) = (normal_attrs(want_attrs), normal_attrs(got_attrs));
+        let a = normal_attrs(want_attrs);
+        let b = without_added_link_style(&a, normal_attrs(got_attrs));
         let unformatted = a.keys().all(|key| REVISION_KEYS.contains(&key.as_str()));
         let revisions =
             |attrs: &Map<String, Value>| REVISION_KEYS.map(|key| attrs.get(key).cloned());
@@ -230,6 +231,26 @@ fn normal_map<'a>(entries: impl Iterator<Item = (&'a String, &'a Value)>) -> Map
         .filter(|(key, _)| !key.starts_with('_') && !IDENTITY_KEYS.contains(&key.as_str()))
         .filter_map(|(key, value)| normal(value).map(|value| (key.clone(), value)))
         .collect()
+}
+
+fn without_added_link_style(
+    want: &Map<String, Value>,
+    mut got: Map<String, Value>,
+) -> Map<String, Value> {
+    let link_style = got
+        .get("runStyle")
+        .and_then(|style| style.get("styleId"))
+        .and_then(Value::as_str)
+        == Some(super::styles::HYPERLINK);
+    if want.contains_key("hyperlink") && link_style {
+        if !want.contains_key("runStyle") {
+            got.remove("runStyle");
+        }
+        got.retain(|key, value| {
+            want.contains_key(key) || value.get("inheritedHyperlink") != Some(&Value::Bool(true))
+        });
+    }
+    got
 }
 
 fn normal_attrs(attrs: &Attrs) -> Map<String, Value> {

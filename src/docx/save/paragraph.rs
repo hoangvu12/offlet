@@ -967,6 +967,7 @@ fn links(nodes: &[(GroupKey, InlineNode)], units: Option<&SourceUnits>) -> Vec<I
             })
         });
         let text = |key: &str| link[key].as_str().map(str::to_owned);
+        let fresh = template.is_none();
         let hyperlink = template.unwrap_or_else(|| Hyperlink {
             node_type: HyperlinkType::Hyperlink,
             relationship_id: None,
@@ -982,13 +983,24 @@ fn links(nodes: &[(GroupKey, InlineNode)], units: Option<&SourceUnits>) -> Vec<I
         out.push(InlineNode::Hyperlink(Box::new(Hyperlink {
             children: nodes[index..end]
                 .iter()
-                .map(|(_, node)| node.clone())
+                .map(|(_, node)| match node.clone() {
+                    InlineNode::Run(run) if fresh => InlineNode::Run(styled_as_link(run)),
+                    node => node,
+                })
                 .collect(),
             ..hyperlink
         })));
         index = end;
     }
     out
+}
+
+fn styled_as_link(mut run: Run) -> Run {
+    run.formatting
+        .get_or_insert_with(Default::default)
+        .style_id
+        .get_or_insert_with(|| super::styles::HYPERLINK.to_owned());
+    run
 }
 
 fn same_link(source: &Hyperlink, link: &Value) -> bool {

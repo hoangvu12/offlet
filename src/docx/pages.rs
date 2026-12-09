@@ -51,6 +51,8 @@ pub struct Pages {
     adopted: u64,
     known: Option<Selection>,
     deferred: Vec<(Key, Modifiers, f32)>,
+    saved_job: u64,
+    dropped: Vec<String>,
 }
 
 impl Pages {
@@ -72,6 +74,8 @@ impl Pages {
             adopted: 0,
             known: update.selection.clone(),
             deferred: Vec::new(),
+            saved_job: 0,
+            dropped: Vec::new(),
         };
         pages.glyphs.add(update.outlines);
         pages.place_pages();
@@ -86,8 +90,11 @@ impl Pages {
     pub fn absorb(&mut self, update: Update) -> Option<Change> {
         self.layout = update.layout;
         self.glyphs.add(update.outlines);
-        self.depth = update.depth;
         self.done = update.done;
+        let before_save = update.done < self.saved_job;
+        if !before_save {
+            self.depth = update.depth;
+        }
         if (self.selected_at..=self.edited_at).contains(&update.done) && update.done > self.adopted {
             self.adopted = update.done;
             if let Some((anchor, head)) = update.selection.clone() {
@@ -96,7 +103,24 @@ impl Pages {
             self.known = update.selection;
         }
         self.place_pages();
-        update.change
+        update.change.filter(|_| !before_save)
+    }
+
+    pub fn save(&mut self) -> Result<Vec<u8>, String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.saved_job = self.run(move |engine| {
+            let saved = engine.flushed().and_then(|(doc, source)| super::save::save(doc, source));
+            let _ = sender.send(saved.map(|saved| (saved, engine.depth())));
+            Ok(())
+        });
+        let (saved, depth) = receiver.recv().map_err(|_| "the Word engine stopped".to_owned())??;
+        self.depth = depth;
+        self.dropped = saved.dropped;
+        Ok(saved.bytes)
+    }
+
+    pub fn dropped(&self) -> &[String] {
+        &self.dropped
     }
 
     fn run(&mut self, job: impl FnOnce(&mut Engine) -> Result<(), String> + Send + 'static) -> u64 {

@@ -214,7 +214,8 @@ fn text_typed_through_the_engine_is_saved_without_a_flush() {
         };
         engine.insert(&at, &ch.to_string()).unwrap();
     }
-    let saved = super::save(engine.document().unwrap(), &original).unwrap();
+    let (doc, source) = engine.flushed().unwrap();
+    let saved = super::save(doc, source).unwrap();
     assert_eq!(
         text(&reopened(&saved.bytes), PLAIN),
         format!("Edited {}", fixture::PLAIN_TEXT)
@@ -1113,6 +1114,55 @@ fn a_link_set_on_text_is_saved_as_a_hyperlink(body: Body) {
         pieces.contains(&"link https://offlet.example/ end".to_owned()),
         "{pieces:?}"
     );
+}
+
+#[test]
+fn a_new_link_uses_the_hyperlink_style_and_adds_it_when_the_file_lacks_it() {
+    let original = without_hyperlink_style(&fixture::docx(Body::Spliced));
+    let doc = EditingDoc::new(1);
+    docx_edit::seed_from_docx(&doc, &original).unwrap();
+    let link = std::collections::HashMap::from([(
+        "href".to_owned(),
+        Any::from("https://offlet.example/"),
+    )]);
+    doc.set_hyperlink(
+        &ctx(),
+        word_range(&doc, RUNS, 22, 25),
+        Some(Any::from(link)),
+    )
+    .unwrap();
+    let saved = save_keeping_rest(&original, &doc, &[RUNS]);
+    let document = part(&saved, "word/document.xml");
+    let span = paragraph_spans(&document)
+        .into_iter()
+        .find(|span| para_id(span) == Some(RUNS))
+        .unwrap()
+        .to_owned();
+    let hyperlink = &span[span.find("<w:hyperlink").unwrap()..];
+    assert!(
+        hyperlink.contains(r#"<w:rStyle w:val="Hyperlink"/>"#),
+        "{span}"
+    );
+    let styles = part(&saved, "word/styles.xml");
+    assert!(styles.contains(r#"w:styleId="Hyperlink""#), "{styles}");
+}
+
+fn without_hyperlink_style(bytes: &[u8]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in entries(bytes) {
+        let data = if name == "word/styles.xml" {
+            let xml = String::from_utf8(data).unwrap();
+            let start = xml.find(r#"<w:style w:type="character" w:styleId="Hyperlink""#).unwrap();
+            let end = start + xml[start..].find("</w:style>").unwrap() + "</w:style>".len();
+            [&xml[..start], &xml[end..]].concat().into_bytes()
+        } else {
+            data
+        };
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, &data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
 }
 
 fn a_removed_link_leaves_its_text_plain(body: Body) {

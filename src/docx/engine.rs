@@ -31,6 +31,7 @@ pub struct Engine {
     history: DocUndoManager,
     change: Option<Change>,
     selection: Option<Selection>,
+    source: Vec<u8>,
 }
 
 pub type Selection = (Loc, Loc);
@@ -151,6 +152,7 @@ impl Engine {
             history,
             change: None,
             selection,
+            source: bytes.to_vec(),
         })
     }
 
@@ -220,7 +222,7 @@ impl Engine {
         }
         self.history.add_undo_barrier();
         let doc = self.engine.doc();
-        let ctx = EditCtx::local("", "");
+        let ctx = edit_ctx();
         for edit in self.edits.drain(..) {
             match edit {
                 Edit::Insert(at, text) => {
@@ -323,7 +325,7 @@ impl Engine {
         let doc = self.engine.doc();
         let position = doc.locate(&at).map_err(|e| e.to_string())?;
         let split = doc
-            .split_paragraph(&EditCtx::local("", ""), position, None)
+            .split_paragraph(&edit_ctx(), position, None)
             .map_err(|e| e.to_string())?;
         self.change = Some(Change::Edited);
         self.relayout()?;
@@ -341,7 +343,7 @@ impl Engine {
         let Ok(receipt) = self
             .engine
             .doc()
-            .merge_paragraphs(&EditCtx::local("", ""), para, direction)
+            .merge_paragraphs(&edit_ctx(), para, direction)
         else {
             return Ok(());
         };
@@ -388,10 +390,10 @@ impl Engine {
         Ok(())
     }
 
-    /// The document with every edit applied, as a save writes it.
-    pub fn document(&mut self) -> Result<&docx_edit::EditingDoc, String> {
+    pub fn flushed(&mut self) -> Result<(&docx_edit::EditingDoc, &[u8]), String> {
         self.flush()?;
-        Ok(self.engine.doc())
+        self.change = None;
+        Ok((self.engine.doc(), &self.source))
     }
 
     fn queue_insert(&mut self, at: &Loc, text: &str) {
@@ -605,6 +607,40 @@ fn snapshot(engine: &EngineSession) -> Result<Layout, String> {
         list,
         outline: Outline(paragraphs),
     })
+}
+
+fn edit_ctx() -> EditCtx {
+    static AUTHOR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let author = AUTHOR.get_or_init(|| Some(display_name()).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Offlet".to_owned()));
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    EditCtx::local(author.as_str(), iso_time(seconds))
+}
+
+fn display_name() -> String {
+    use windows_sys::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+    let mut name = [0u16; 256];
+    let mut length = name.len() as u32;
+    if !unsafe { GetUserNameExW(NameDisplay, name.as_mut_ptr(), &mut length) } {
+        return String::new();
+    }
+    String::from_utf16_lossy(&name[..length as usize])
+}
+
+fn iso_time(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    let era_day = days + 719_468;
+    let era = era_day.div_euclid(146_097);
+    let day_of_era = era_day.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest / 60 % 60, rest % 60)
 }
 
 fn changed_at(before: &Outline, after: &Outline) -> Option<Loc> {
@@ -1201,7 +1237,7 @@ mod tests {
     use docx_layout::display_list::{DisplayPage, Primitive};
     use docx_layout::hit::VerticalDirection;
 
-    use super::{Change, Engine};
+    use super::{Change, Engine, iso_time};
 
     const WORDS: [&str; 12] = [
         "lorem", "ipsum", "dolor", "sit", "amet", "magna", "aliqua", "enim", "minim", "veniam",
@@ -1501,6 +1537,13 @@ mod tests {
         assert_eq!(engine.depth(), 0);
         let back = caret(&engine);
         assert!(engine.layout().caret(&back).is_some(), "{back:?}");
+    }
+
+    #[test]
+    fn edit_times_are_written_as_utc_iso_dates() {
+        assert_eq!(iso_time(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_time(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(iso_time(1_796_860_799), "2026-12-09T23:59:59Z");
     }
 
     #[test]
