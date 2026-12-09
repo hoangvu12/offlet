@@ -105,7 +105,7 @@ impl App {
         let selection = self.selection.get();
         let (r0, r1) = selection.rows();
         let (c0, c1) = selection.cols();
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return };
         let sheet = self.sheet_id();
         let range = bounded(wb, sheet, CellRange::new(CellRef::new(r0, c0), CellRef::new(r1, c1)));
@@ -162,7 +162,7 @@ impl App {
         if let Some(platform) = self.nodes.borrow().platform.clone() {
             platform.0.set_clipboard_rich_text(text.clone(), table);
         }
-        if let Some(doc) = self.doc.borrow_mut().as_mut() {
+        if let Some(doc) = self.workbook_mut().as_mut() {
             doc.copied = Some(Copied { origin, rows, cols, cells: states, merges, text });
         }
     }
@@ -173,7 +173,7 @@ impl App {
         let to = CellRef::new(s.rows().0, s.cols().0);
         let sheet = self.sheet_id();
         let planned = {
-            let doc = self.doc.borrow();
+            let doc = self.workbook();
             let Some(doc) = doc.as_ref() else { return };
             match doc.copied.as_ref().filter(|c| same_text(&c.text, &text)) {
                 Some(copied) => Some(copied_ops(&doc.wb, sheet, to, copied)),

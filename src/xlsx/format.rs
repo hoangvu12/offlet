@@ -38,7 +38,7 @@ impl App {
     }
 
     pub fn formatting(&self) -> Formatting {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return Formatting::default() };
         let sheet = self.sheet_id();
         let range = bounded(wb, sheet, self.selected_range());

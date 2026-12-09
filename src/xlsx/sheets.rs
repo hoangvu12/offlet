@@ -26,13 +26,13 @@ fn unused_name(wb: &Workbook) -> String {
 
 impl App {
     pub fn sheet_name(&self) -> Option<String> {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         doc.as_ref().and_then(|d| d.wb.sheet(self.sheet_id()).ok().map(|s| s.name.clone()))
     }
 
     pub fn refresh_tabs(&self, keep: Option<String>) {
         let (tabs, target) = {
-            let doc = self.doc.borrow();
+            let doc = self.workbook();
             let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return };
             let tabs = visible_sheets(wb, &sheet_names(wb));
             let kept = keep.and_then(|name| wb.sheet_id(&name)).map(|s| s.0).filter(|i| tabs.iter().any(|t| t.0 == *i));
@@ -49,7 +49,7 @@ impl App {
 
     pub fn add_sheet(&self) {
         let index = self.sheet.get() as usize + 1;
-        let Some(name) = self.doc.borrow().as_ref().map(|d| unused_name(&d.wb)) else { return };
+        let Some(name) = self.workbook().as_ref().map(|d| unused_name(&d.wb)) else { return };
         let op = Op::AddSheet { index, name: name.clone() };
         if self.mutate("Couldn't add a sheet", |wb, _| wb.apply_ops(vec![op], options())) {
             self.refresh_tabs(Some(name));
@@ -84,7 +84,7 @@ impl App {
         let old = self.tabs.with(|tabs| tabs.iter().find(|t| t.0 == index).map(|t| t.1.clone()));
         let op = Op::RenameSheet { sheet: SheetId(index), name: name.clone() };
         if self.mutate("Couldn't rename the sheet", |wb, _| wb.apply_ops(vec![op], options())) {
-            if let Some(doc) = self.doc.borrow_mut().as_mut()
+            if let Some(doc) = self.workbook_mut().as_mut()
                 && let Some(view) = old.and_then(|old| doc.views.get(&old).copied())
             {
                 doc.views.insert(name, view);

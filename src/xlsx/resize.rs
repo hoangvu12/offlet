@@ -88,7 +88,7 @@ impl App {
             return vec![index];
         }
         let used_end = {
-            let doc = self.doc.borrow();
+            let doc = self.workbook();
             let used = doc.as_ref().and_then(|d| d.wb.sheet(self.sheet_id()).ok()?.used_range());
             used.map_or(0, |u| if axis == Axis::Cols { u.end.col } else { u.end.row })
         };

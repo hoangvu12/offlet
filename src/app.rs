@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -68,9 +68,45 @@ impl Selection {
 
 pub struct Doc {
     pub wb: Workbook,
-    pub path: PathBuf,
     pub copied: Option<Copied>,
     pub views: Views,
+}
+
+pub enum Document {
+    Workbook(Box<Doc>),
+    Word(docx::view::Reader),
+    Deck(Deck),
+    Pdf,
+}
+
+impl Document {
+    fn format(&self) -> Format {
+        match self {
+            Document::Workbook(_) => Format::Xlsx,
+            Document::Word(_) => Format::Docx,
+            Document::Deck(_) => Format::Pptx,
+            Document::Pdf => Format::Pdf,
+        }
+    }
+
+    fn undo_depth(&self) -> usize {
+        match self {
+            Document::Workbook(doc) => doc.wb.history_state().undo_depth,
+            Document::Word(_) | Document::Deck(_) | Document::Pdf => 0,
+        }
+    }
+
+    fn save(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Document::Workbook(doc) => doc.wb.save().map_err(|e| e.to_string()),
+            Document::Word(_) | Document::Deck(_) | Document::Pdf => Err(format!("Offlet can't save {} files yet", self.format().kind())),
+        }
+    }
+}
+
+struct Opened {
+    path: PathBuf,
+    document: Document,
     saved_at: Option<usize>,
 }
 
@@ -91,8 +127,7 @@ pub struct App {
     pub problem: Signal<Option<Problem>>,
     pub notice: Signal<Option<String>>,
     pub recents: Signal<Vec<Recent>>,
-    pub doc: Rc<RefCell<Option<Doc>>>,
-    pub reader: Rc<RefCell<Option<docx::view::Reader>>>,
+    file: Rc<RefCell<Option<Opened>>>,
     pub revision: Signal<u64>,
     pub file_name: Signal<String>,
     pub dirty: Signal<bool>,
@@ -107,7 +142,6 @@ pub struct App {
     pub input: Signal<String>,
     pub viewport: Rc<Cell<(f32, f32)>>,
     pub nodes: Rc<RefCell<Nodes>>,
-    pub deck: Rc<RefCell<Option<Deck>>>,
     pub slide: Signal<usize>,
     pub slide_count: Signal<usize>,
     pub presenting: Signal<bool>,
@@ -163,8 +197,7 @@ impl App {
             problem: ui.signal(None),
             notice: ui.signal(None),
             recents: ui.signal(recent::load()),
-            doc: Rc::new(RefCell::new(None)),
-            reader: Rc::new(RefCell::new(None)),
+            file: Rc::new(RefCell::new(None)),
             revision: ui.signal(0),
             file_name: ui.signal(String::new()),
             dirty: ui.signal(false),
@@ -179,7 +212,6 @@ impl App {
             input: ui.signal(String::new()),
             viewport: Rc::new(Cell::new((0., 0.))),
             nodes: Rc::new(RefCell::new(Nodes::default())),
-            deck: Rc::new(RefCell::new(None)),
             slide: ui.signal(0),
             slide_count: ui.signal(0),
             presenting: ui.signal(false),
@@ -193,6 +225,43 @@ impl App {
             dialogs,
             tasks,
         }
+    }
+
+    pub fn install(&self, path: PathBuf, document: Document) {
+        self.file_name.set(file_name(&path));
+        self.recents.set(recent::remember(&path));
+        let saved_at = Some(document.undo_depth());
+        *self.file.borrow_mut() = Some(Opened { path, document, saved_at });
+        self.dirty.set(false);
+        self.show_title();
+    }
+
+    fn document(&self) -> Option<Ref<'_, Document>> {
+        Ref::filter_map(self.file.borrow(), |file| file.as_ref().map(|f| &f.document)).ok()
+    }
+
+    fn document_mut(&self) -> Option<RefMut<'_, Document>> {
+        RefMut::filter_map(self.file.borrow_mut(), |file| file.as_mut().map(|f| &mut f.document)).ok()
+    }
+
+    pub fn workbook(&self) -> Option<Ref<'_, Doc>> {
+        Ref::filter_map(self.document()?, |d| if let Document::Workbook(doc) = d { Some(&**doc) } else { None }).ok()
+    }
+
+    pub fn workbook_mut(&self) -> Option<RefMut<'_, Doc>> {
+        RefMut::filter_map(self.document_mut()?, |d| if let Document::Workbook(doc) = d { Some(&mut **doc) } else { None }).ok()
+    }
+
+    pub fn reader(&self) -> Option<Ref<'_, docx::view::Reader>> {
+        Ref::filter_map(self.document()?, |d| if let Document::Word(reader) = d { Some(reader) } else { None }).ok()
+    }
+
+    pub fn reader_mut(&self) -> Option<RefMut<'_, docx::view::Reader>> {
+        RefMut::filter_map(self.document_mut()?, |d| if let Document::Word(reader) = d { Some(reader) } else { None }).ok()
+    }
+
+    pub fn deck(&self) -> Option<Ref<'_, Deck>> {
+        Ref::filter_map(self.document()?, |d| if let Document::Deck(deck) = d { Some(deck) } else { None }).ok()
     }
 
     pub fn sheet_id(&self) -> SheetId {
@@ -213,8 +282,8 @@ impl App {
         let (app, dialogs) = (self.clone(), self.dialogs.clone());
         self.tasks.spawn(async move {
             let options = Format::ALL.into_iter().fold(
-                FileDialogOptions::new("Open").filter(FileFilter::new("Office files", Format::ALL.map(Format::extension))),
-                |options, format| options.filter(FileFilter::new(format.kind(), [format.extension()])),
+                FileDialogOptions::new("Open").filter(FileFilter::new("Office files", Format::ALL.iter().flat_map(|f| f.extensions().iter().copied()))),
+                |options, format| options.filter(FileFilter::new(format.kind(), format.extensions().iter().copied())),
             );
             if let Ok(Some(path)) = dialogs.open_file(options).await {
                 app.open(path);
@@ -290,30 +359,20 @@ impl App {
         let active = wb.active_sheet();
         let info = wb.sheet_info_for(active).ok();
         self.tabs.set(info.as_ref().map(|i| visible_sheets(&wb, &i.sheet_names)).unwrap_or_default());
-        self.file_name.set(file_name(&path));
-        self.recents.set(recent::remember(&path));
-        *self.reader.borrow_mut() = None;
-        *self.doc.borrow_mut() = Some(Doc { wb, path, copied: None, views, saved_at: Some(0) });
+        self.install(path, Document::Workbook(Box::new(Doc { wb, copied: None, views })));
         self.sheet.set(active.0);
         self.reset_scroll();
         self.selection.set(Selection::at(0, 0));
         self.editing.set(false);
-        self.dirty.set(false);
         self.notice.set(None);
         self.touch();
         self.load_input();
-        self.show_title();
         self.page.set(Page::Viewer(Format::Xlsx));
         self.focus_grid();
     }
 
     fn show_pdf(&self, opened: pdf::Opened, path: PathBuf) {
-        *self.doc.borrow_mut() = None;
-        *self.reader.borrow_mut() = None;
-        self.dirty.set(false);
-        self.file_name.set(file_name(&path));
-        self.recents.set(recent::remember(&path));
-        self.show_title();
+        self.install(path, Document::Pdf);
         self.pdf.show(opened);
         self.page.set(Page::Viewer(Format::Pdf));
         self.pdf.focus_pages();
@@ -334,7 +393,7 @@ impl App {
 
     pub fn load_input(&self) {
         let (row, col) = self.selection.get().cell;
-        let text = self.doc.borrow().as_ref().and_then(|d| d.wb.cell(self.sheet_id(), CellRef::new(row, col)).ok()).map_or_else(String::new, |cell| {
+        let text = self.workbook().as_ref().and_then(|d| d.wb.cell(self.sheet_id(), CellRef::new(row, col)).ok()).map_or_else(String::new, |cell| {
             if cell.is_formula && !cell.input.starts_with('=') { format!("={}", cell.input) } else { cell.input }
         });
         self.input.set(text);
@@ -407,7 +466,7 @@ impl App {
         self.entry.pointer.set(None);
         self.return_to_origin();
         let (row, col) = self.selection.get().cell;
-        let outcome = self.doc.borrow_mut().as_mut().map(|d| d.wb.edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
+        let outcome = self.workbook_mut().as_mut().map(|d| d.wb.edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
         self.editing.set(false);
         match outcome {
             Some(Ok(result)) if result.applied => {
@@ -438,7 +497,7 @@ impl App {
     }
 
     pub fn reveal(&self, row: u32, col: u32) {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let Some(doc) = doc.as_ref() else { return };
         let (Ok(rect), Some(panes)) = (doc.wb.cell_rect(self.sheet_id(), CellRef::new(row, col)), self.panes(doc)) else { return };
         self.scroll.set((panes.cols.revealed(col, rect.x, rect.w), panes.rows.revealed(row, rect.y, rect.h)));
@@ -446,7 +505,7 @@ impl App {
 
     pub fn scroll_by(&self, dx: f32, dy: f32) {
         let (x, y) = self.scroll.get();
-        let (lx, ly) = self.doc.borrow().as_ref().and_then(|doc| self.panes(doc)).map_or((0., 0.), |p| (p.cols.limit, p.rows.limit));
+        let (lx, ly) = self.workbook().as_ref().and_then(|doc| self.panes(doc)).map_or((0., 0.), |p| (p.cols.limit, p.rows.limit));
         self.scroll.set(((x + dx).clamp(0., lx.max(x)), (y + dy).clamp(0., ly.max(y))));
     }
 
@@ -456,7 +515,7 @@ impl App {
 
     pub fn undo(&self, redo: bool) {
         let keep = self.sheet_name();
-        let result = self.doc.borrow_mut().as_mut().map(|d| if redo { d.wb.redo(options()) } else { d.wb.undo(options()) });
+        let result = self.workbook_mut().as_mut().map(|d| if redo { d.wb.redo(options()) } else { d.wb.undo(options()) });
         if let Some(Ok(r)) = result
             && r.applied
         {
@@ -483,7 +542,7 @@ impl App {
 
     pub fn mutate(&self, failure: &str, change: impl FnOnce(&mut Workbook, SheetId) -> betteroffice_xlsx::Result<MutationResult>) -> bool {
         let sheet = self.sheet_id();
-        let result = self.doc.borrow_mut().as_mut().map(|d| change(&mut d.wb, sheet));
+        let result = self.workbook_mut().as_mut().map(|d| change(&mut d.wb, sheet));
         match result {
             Some(Ok(r)) if r.applied => {
                 self.track_changes(false);
@@ -501,30 +560,28 @@ impl App {
     }
 
     fn track_changes(&self, stepped_through_history: bool) {
-        let dirty = self.doc.borrow_mut().as_mut().is_some_and(|doc| {
-            let depth = doc.wb.history_state().undo_depth;
-            if !stepped_through_history && doc.saved_at.is_some_and(|saved| depth <= saved) {
-                doc.saved_at = None;
+        let dirty = self.file.borrow_mut().as_mut().is_some_and(|file| {
+            let depth = file.document.undo_depth();
+            if !stepped_through_history && file.saved_at.is_some_and(|saved| depth <= saved) {
+                file.saved_at = None;
             }
-            doc.saved_at != Some(depth)
+            file.saved_at != Some(depth)
         });
         self.dirty.set(dirty);
     }
 
     fn mark_saved(&self) {
-        if let Some(doc) = self.doc.borrow_mut().as_mut() {
-            doc.saved_at = Some(doc.wb.history_state().undo_depth);
+        if let Some(file) = self.file.borrow_mut().as_mut() {
+            file.saved_at = Some(file.document.undo_depth());
         }
         self.dirty.set(false);
     }
 
     fn write(&self, path: &Path) -> Result<(), String> {
-        let bytes = {
-            let doc = self.doc.borrow();
-            let doc = doc.as_ref().ok_or("No workbook is open")?;
-            doc.wb.save().map_err(|e| e.to_string())?
-        };
-        let temp = path.with_extension("xlsx.offlet-saving");
+        let bytes = self.document().ok_or("No file is open")?.save()?;
+        let mut temp = path.as_os_str().to_owned();
+        temp.push(".offlet-saving");
+        let temp = PathBuf::from(temp);
         std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
         std::fs::rename(&temp, path).map_err(|e| {
             let _ = std::fs::remove_file(&temp);
@@ -536,7 +593,7 @@ impl App {
         if self.editing.get() {
             self.commit_edit();
         }
-        let Some(path) = self.doc.borrow().as_ref().map(|d| d.path.clone()) else { return };
+        let Some(path) = self.file.borrow().as_ref().map(|f| f.path.clone()) else { return };
         match self.write(&path) {
             Ok(()) => {
                 self.mark_saved();
@@ -552,21 +609,21 @@ impl App {
         if self.editing.get() {
             self.commit_edit();
         }
-        let Some(current) = self.doc.borrow().as_ref().map(|d| d.path.clone()) else { return };
+        let Some((current, format)) = self.file.borrow().as_ref().map(|f| (f.path.clone(), f.document.format())) else { return };
         let (app, dialogs) = (self.clone(), self.dialogs.clone());
         self.tasks.spawn(async move {
-            let mut options = FileDialogOptions::new("Save as").filter(FileFilter::new("Excel workbook", ["xlsx"])).file_name(file_name(&current));
+            let mut options = FileDialogOptions::new("Save as").filter(FileFilter::new(format.kind(), format.extensions().iter().copied())).file_name(file_name(&current));
             if let Some(dir) = current.parent() {
                 options = options.directory(dir.to_path_buf());
             }
             let Ok(Some(mut path)) = dialogs.save_file(options).await else { return };
             if path.extension().is_none() {
-                path.set_extension("xlsx");
+                path.set_extension(format.extension());
             }
             match app.write(&path) {
                 Ok(()) => {
-                    if let Some(doc) = app.doc.borrow_mut().as_mut() {
-                        doc.path = path.clone();
+                    if let Some(file) = app.file.borrow_mut().as_mut() {
+                        file.path = path.clone();
                     }
                     app.file_name.set(file_name(&path));
                     app.recents.set(recent::remember(&path));
@@ -618,9 +675,7 @@ impl App {
 
     fn close_file(&self) {
         self.load_generation.set(self.load_generation.get() + 1);
-        *self.doc.borrow_mut() = None;
-        *self.reader.borrow_mut() = None;
-        *self.deck.borrow_mut() = None;
+        *self.file.borrow_mut() = None;
         self.editing.set(false);
         self.dirty.set(false);
         self.problem.set(None);

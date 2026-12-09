@@ -48,7 +48,7 @@ struct Grab {
 }
 
 fn span(app: &App, axis: Axis) -> Option<Span> {
-    let doc = app.doc.borrow();
+    let doc = app.workbook();
     let panes = app.panes(doc.as_ref()?)?;
     let (room_x, room_y) = app.viewport.get();
     let (pane, room) = match axis {

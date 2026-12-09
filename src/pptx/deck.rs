@@ -4,9 +4,8 @@ use betteroffice_pptx::{Presentation, Primitive, SurfaceDisplayList};
 use zgx::compose::{NodeHandle, RowAlign, ScrollIntoView};
 
 use super::paint::Images;
-use crate::app::{App, Page, Problem};
+use crate::app::{App, Document, Page, Problem};
 use crate::format::Format;
-use crate::recent;
 
 pub struct Deck {
     pub slides: Vec<Option<SurfaceDisplayList>>,
@@ -62,15 +61,11 @@ impl App {
     pub fn show_deck(&self, deck: Deck, path: PathBuf) {
         self.nodes.borrow_mut().thumbs.clear();
         self.slide_count.set(deck.slides.len());
-        *self.reader.borrow_mut() = None;
-        *self.deck.borrow_mut() = Some(deck);
+        self.install(path, Document::Deck(deck));
         self.slide.set(0);
         self.zoom.set(1.);
         self.scroll.set((0., 0.));
-        self.file_name.set(crate::app::file_name(&path));
-        self.recents.set(recent::remember(&path));
         self.touch();
-        self.show_title();
         self.page.set(Page::Viewer(Format::Pptx));
         self.focus_stage();
     }

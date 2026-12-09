@@ -119,7 +119,7 @@ fn stage(app: &App, themes: Rc<Themes>) -> View {
             let palette = theme::current(&themes);
             let mut canvas = Canvas::new();
             canvas.fill(Path::rectangle(Rect::new(0., 0., w, h)), color(palette.chrome));
-            let deck = app.deck.borrow();
+            let deck = app.deck();
             let Some(deck) = deck.as_ref() else { return canvas };
             if deck.slides.is_empty() {
                 canvas.text(label("This presentation has no slides", w / 2., h / 2., 14., color(palette.muted)));
@@ -188,7 +188,7 @@ fn thumb(app: &App, index: usize, size: (f32, f32)) -> View {
         move |(w, _): (f32, f32)| {
             app.revision.get();
             let mut canvas = Canvas::new();
-            let deck = app.deck.borrow();
+            let deck = app.deck();
             if let Some(deck) = deck.as_ref() {
                 page(&mut canvas, deck, index, Placement { x: 0., y: 0., scale: w / deck.size.0 });
             }
@@ -252,7 +252,7 @@ fn thumb(app: &App, index: usize, size: (f32, f32)) -> View {
 }
 
 fn rail(app: &App) -> View {
-    let size = app.deck.borrow().as_ref().map_or((1280., 720.), |d| d.size);
+    let size = app.deck().as_ref().map_or((1280., 720.), |d| d.size);
     let count = app.slide_count.clone();
     let rail_app = app.clone();
     component(move |cx| {
@@ -301,7 +301,7 @@ fn show(app: &App) -> View {
                 canvas.text(label("End of slide show. Click to exit.", w / 2., 40., 16., rgb(0xE8EAED)));
                 return canvas;
             }
-            let deck = app.deck.borrow();
+            let deck = app.deck();
             let Some(deck) = deck.as_ref() else { return canvas };
             let (sw, sh) = deck.size;
             let scale = (w / sw).min(h / sh);

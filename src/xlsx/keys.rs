@@ -71,7 +71,7 @@ impl App {
     }
 
     pub fn data_edge(&self, from: (u32, u32), step: Step) -> (u32, u32) {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let edge = doc
             .as_ref()
             .and_then(|d| d.wb.selection_data(self.sheet_id(), CellRef::new(from.0, from.1), Some(step.direction())).ok())
@@ -80,7 +80,7 @@ impl App {
     }
 
     pub fn arrow_from(&self, from: (u32, u32), step: Step) -> (u32, u32) {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return step.moved(from, 1) };
         let sheet = self.sheet_id();
         let area = merge_at(wb, sheet, CellRef::new(from.0, from.1));
@@ -112,7 +112,7 @@ impl App {
         let (vw, vh) = self.viewport.get();
         let room = if step.vertical() { vh } else { vw } / zoom;
         let (to, travelled) = {
-            let doc = self.doc.borrow();
+            let doc = self.workbook();
             let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return };
             let sheet = self.sheet_id();
             let size = |at: (u32, u32)| {
@@ -140,12 +140,12 @@ impl App {
     }
 
     fn first_unfrozen(&self) -> (u32, u32) {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         doc.as_ref().and_then(|doc| self.panes(doc)).map_or((0, 0), |panes| (panes.rows.first, panes.cols.first))
     }
 
     fn row_end(&self, from: (u32, u32)) -> (u32, u32) {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let edge = doc
             .as_ref()
             .and_then(|d| d.wb.selection_data(self.sheet_id(), CellRef::new(from.0, from.1), Some(SelectionDirection::RowEnd)).ok())
@@ -154,7 +154,7 @@ impl App {
     }
 
     fn last_used(&self) -> (u32, u32) {
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let used = doc.as_ref().and_then(|d| d.wb.sheet(self.sheet_id()).ok()).and_then(|s| s.used_range());
         used.map_or((0, 0), |u| (u.end.row, u.end.col))
     }
@@ -196,7 +196,7 @@ impl App {
     fn select_all(&self) {
         let s = self.selection.get();
         let region = {
-            let doc = self.doc.borrow();
+            let doc = self.workbook();
             doc.as_ref()
                 .and_then(|d| d.wb.selection_data(self.sheet_id(), CellRef::new(s.cell.0, s.cell.1), None).ok())
                 .and_then(|data| data.region)
@@ -211,7 +211,7 @@ impl App {
 
     fn select_region(&self) {
         let s = self.selection.get();
-        let doc = self.doc.borrow();
+        let doc = self.workbook();
         let region = doc
             .as_ref()
             .and_then(|d| d.wb.selection_data(self.sheet_id(), CellRef::new(s.cell.0, s.cell.1), None).ok())
@@ -260,7 +260,7 @@ impl App {
     pub fn now_text(&self, time: bool) -> String {
         let serial = zgx::local_time::now_seconds() as f64 / 86_400. + 25_569.;
         let (value, code) = if time { (serial.fract(), "h:mm AM/PM") } else { (serial.floor(), "m/d/yyyy") };
-        let date_system = self.doc.borrow().as_ref().map(|d| d.wb.model().date_system).unwrap_or_default();
+        let date_system = self.workbook().as_ref().map(|d| d.wb.model().date_system).unwrap_or_default();
         xlsx_model::numfmt::format_value(&betteroffice_xlsx::CellValue::Number { value }, code, date_system).text
     }
 }

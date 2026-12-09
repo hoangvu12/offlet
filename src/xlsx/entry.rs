@@ -134,7 +134,7 @@ impl App {
         let (r0, r1) = s.rows();
         let (c0, c1) = s.cols();
         let edits: Vec<CellInput> = {
-            let doc = self.doc.borrow();
+            let doc = self.workbook();
             let Some(wb) = doc.as_ref().map(|d| &d.wb) else { return };
             let area = bounded(wb, self.sheet_id(), CellRange::new(CellRef::new(r0, c0), CellRef::new(r1, c1)));
             (area.start.row..=area.end.row)
