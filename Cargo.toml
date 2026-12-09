@@ -28,6 +28,16 @@ serde_json = "1"
 sha2 = "0.10"
 self-replace = "1.5.1"
 
+[dev-dependencies]
+docx-edit = { package = "betteroffice-docx-edit", version = "=0.6.0" }
+docx-layout = { package = "betteroffice-docx-layout", version = "=0.6.0" }
+docx-parse = { package = "betteroffice-docx-parse", version = "=0.6.0" }
+docx-raster = { package = "betteroffice-docx-raster", version = "=0.6.0" }
+ooxml-opc = { package = "betteroffice-opc", version = "=0.6.0" }
+ooxml-text = { package = "betteroffice-ooxml-text", version = "=0.6.0" }
+yrs = "0.27"
+tiny-skia = "0.12"
+
 [build-dependencies]
 embed-resource = "3.0.12"
 
