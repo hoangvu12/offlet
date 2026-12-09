@@ -36,6 +36,7 @@ mod xlsx {
     pub mod panes;
     pub mod point;
     pub mod resize;
+    pub mod scrollbars;
     pub mod sheets;
     pub mod structure;
     pub mod toolbar;

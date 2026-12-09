@@ -4,14 +4,14 @@ use std::io::{BufReader, Cursor};
 use betteroffice_xlsx::{CellRange, CellRef, DrawCmd, GridMeta, SheetId, Viewport, Workbook};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
-use zgx::canvas::{FillRule, Path, Stroke};
+use zgx::canvas::{CanvasText, Path, Stroke};
 use zgx::compose::prelude::*;
 use zgx::scene::Rect;
 use zip::ZipArchive;
 
 use super::geometry::{COLUMN_HEADER_HEIGHT as HEAD_H, ROW_HEADER_WIDTH as HEAD_W, Track, columns, rows};
 use super::grid::{LAST_COL, LAST_ROW};
-use super::paint::paint;
+use super::paint::{overlap, paint};
 use super::structure::Axis;
 use crate::app::{App, Doc};
 
@@ -242,7 +242,7 @@ pub struct Panes<'a> {
 }
 
 impl Panes<'_> {
-    pub fn draw(&self, canvas: &mut Canvas, (w, h): (f32, f32), zoom: f32, marks: &Marks) -> Option<GridMeta> {
+    pub fn draw(&self, canvas: &mut Canvas, texts: &mut Vec<CanvasText>, (w, h): (f32, f32), zoom: f32, marks: &Marks) -> Option<GridMeta> {
         let (width, height) = ((w - HEAD_W) / zoom, (h - HEAD_H) / zoom);
         let (across, down) = (self.cols.pieces(width), self.rows.pieces(height));
         let composite = across.len() > 1 || down.len() > 1;
@@ -259,10 +259,8 @@ impl Panes<'_> {
                     list.commands.retain(|cmd| !engine_divider(cmd, &grid));
                 }
                 let clip = Rect::new(HEAD_W + c.from * zoom, HEAD_H + r.from * zoom, (c.to.min(width) - c.from) * zoom, (r.to.min(height) - r.from) * zoom);
-                canvas.clip(Path::rectangle(clip), FillRule::Winding);
-                paint(canvas, &list.commands, HEAD_W + c.shift * zoom, HEAD_H + r.shift * zoom);
+                paint(canvas, texts, &list.commands, (HEAD_W + c.shift * zoom, HEAD_H + r.shift * zoom), clip);
                 self.mark(canvas, c, r, clip, zoom, marks);
-                canvas.restore();
                 if ri == 0 {
                     col_tracks.extend(visible(columns(&list.grid), c, zoom));
                 }
@@ -298,13 +296,15 @@ impl Panes<'_> {
         };
         if marks.range && let Some(box_) = area(marks.cols, marks.rows, 0.) {
             let zgx::scene::Color(cr, cg, cb, _) = marks.color;
-            canvas.fill(Path::rectangle(box_), zgx::scene::Color(cr, cg, cb, 31));
-            canvas.stroke(Path::rectangle(box_), marks.color, Stroke { width: 1., ..Default::default() });
+            if let Some(inside) = overlap(box_, clip) {
+                canvas.fill(Path::rectangle(inside), zgx::scene::Color(cr, cg, cb, 31));
+            }
+            outline(canvas, box_, 1., marks.color, clip);
         }
         if let Some(cell) = marks.active
             && let Some(box_) = area((cell.start.col, cell.end.col), (cell.start.row, cell.end.row), 1.)
         {
-            canvas.stroke(Path::rectangle(box_), marks.color, Stroke { width: 2., ..Default::default() });
+            outline(canvas, box_, 2., marks.color, clip);
         }
     }
 
@@ -325,6 +325,19 @@ impl Panes<'_> {
             col_sizes: cols.iter().map(|t| t.size).collect(),
             ..Default::default()
         }
+    }
+}
+
+fn outline(canvas: &mut Canvas, r: Rect, width: f32, color: zgx::scene::Color, clip: Rect) {
+    let half = width / 2.;
+    let edges = [
+        Rect::new(r.x - half, r.y - half, r.width + width, width),
+        Rect::new(r.x - half, r.y + r.height - half, r.width + width, width),
+        Rect::new(r.x - half, r.y - half, width, r.height + width),
+        Rect::new(r.x + r.width - half, r.y - half, width, r.height + width),
+    ];
+    for edge in edges.into_iter().filter_map(|edge| overlap(edge, clip)) {
+        canvas.fill(Path::rectangle(edge), color);
     }
 }
 
@@ -358,6 +371,11 @@ impl App {
             cols: Pane::new(&doc.wb, sheet, Axis::Cols, view.col, info.frozen_cols, x).bounded(room_x / zoom, info.content_width, reach(s.cell.1, s.extent.1, LAST_COL)),
             rows: Pane::new(&doc.wb, sheet, Axis::Rows, view.row, info.frozen_rows, y).bounded(room_y / zoom, info.content_height, reach(s.cell.0, s.extent.0, LAST_ROW)),
         })
+    }
+
+    pub fn snapped_scroll(&self) -> Option<(f32, f32)> {
+        let doc = self.doc.borrow();
+        self.panes(doc.as_ref()?).map(|panes| (panes.cols.scroll, panes.rows.scroll))
     }
 
     pub fn reset_scroll(&self) {
