@@ -16,7 +16,7 @@ pub enum Item {
     Embed { kind: String, payload: Attrs },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Unit {
     pub item: Item,
     pub attrs: Rc<Attrs>,

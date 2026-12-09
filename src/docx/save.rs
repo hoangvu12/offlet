@@ -13,6 +13,7 @@ use docx_parse::serializer::{
     S13SpliceAnchor, S13SplicedPart, SectionEdits, SerializerDeterminism,
     write_docx_s13_parts_with_report,
 };
+use docx_parse::table::TableCell;
 use docx_parse::{HeaderFooter, Note, S9PackageWire};
 use sha2::{Digest, Sha256};
 
@@ -22,6 +23,7 @@ mod formatting;
 mod lists;
 mod paragraph;
 mod sections;
+mod tables;
 mod verify;
 
 #[cfg(test)]
@@ -78,10 +80,18 @@ fn write(
         package,
         document_path,
     };
-    let (request, num_ids) = model.request(doc, baseline, &mut parts, original)?;
+    let (request, num_ids, table_splice) = model.request(doc, baseline, &mut parts, original)?;
     let comments = model.package.document.comments.unwrap_or_default();
-    let (bytes, report) = write_docx_s13_parts_with_report(request, &parts, Some(original))
+    let (mut bytes, report) = write_docx_s13_parts_with_report(request, &parts, Some(original))
         .map_err(|error| error.to_string())?;
+    if let Some(placed) = table_splice {
+        let source = parts
+            .iter()
+            .find(|(name, _)| *name == model.document_path)
+            .and_then(|(_, data)| std::str::from_utf8(data).ok())
+            .ok_or("the document part is not text")?;
+        bytes = tables::with_source_around_tables(&bytes, &model.document_path, source, &placed)?;
+    }
     Ok((bytes, report, comments, num_ids))
 }
 
@@ -306,7 +316,7 @@ impl Model {
         baseline: &EditingDoc,
         parts: &mut Vec<(String, Vec<u8>)>,
         original: &[u8],
-    ) -> Result<(S13SaveRequest, lists::NumIds), String> {
+    ) -> Result<(S13SaveRequest, lists::NumIds, Option<Vec<tables::Placed>>), String> {
         let mut plan = doc.paragraph_save_plan();
         let num_ids =
             lists::write_created_lists(doc, parts, &self.document_path, &self.package.numbering)?;
@@ -324,8 +334,35 @@ impl Model {
             next_revision: &mut next_revision,
         };
         let used = used_para_ids(parts);
-        let mut para_ids = (1..0x8000_0000u32).filter(|id| !used.contains(id));
         let comments = self.comments(doc, baseline)?;
+        let mut new_paragraphs = NewParagraphs {
+            edited: &edited,
+            before: &before,
+            baseline_keys: &baseline_keys,
+            comments: &comments,
+            para_ids: Box::new((1..0x8000_0000u32).filter(|id| !used.contains(id))),
+            assigned: HashMap::new(),
+        };
+
+        let edited_sources = sources(doc);
+        let document_planned = plan
+            .spliced_parts
+            .iter()
+            .chain(&plan.whole_parts)
+            .chain(&plan.section_spliced_parts)
+            .map(|part| &part.part)
+            .chain(plan.patched_parts.iter().map(|(part, _)| part))
+            .any(|part| part.trim_start_matches('/') == self.document_path);
+        let mut unplanned_document = (!document_planned).then(|| {
+            unplanned_part(
+                &self.document_path,
+                &edited_sources,
+                &baseline_keys,
+                &edited,
+                &before,
+            )
+        });
+        let untouched_blocks = self.package.document.content.clone();
 
         let whole: BTreeSet<String> = plan
             .whole_parts
@@ -341,6 +378,7 @@ impl Model {
                     .iter_mut()
                     .filter(|part| !whole.contains(&part.part)),
             )
+            .chain(unplanned_document.iter_mut())
         {
             for (ordinal, key) in &part.paragraphs {
                 if comments.touched.contains(key) && !part.changed.contains(ordinal) {
@@ -391,39 +429,14 @@ impl Model {
                 for (anchor, group) in new_paragraph_groups(story, order, &keys, &edited)? {
                     let (Anchor::After(beside) | Anchor::Before(beside)) = anchor;
                     let template = self.find(&part.part, beside);
-                    let template_was = baseline_keys
-                        .get(&SourceParagraph {
-                            part: part.part.clone(),
-                            ordinal: beside,
-                        })
-                        .and_then(|key| before.paragraphs.get(key))
-                        .map(|was| {
-                            let mut values = was.mark.clone();
-                            values.remove("_originalFormatting");
-                            values
-                        });
                     let mut paragraphs = Vec::new();
                     for key in group {
-                        let now = &edited.paragraphs[&key];
-                        let mut paragraph = paragraph::rebuild(
-                            &Rebuild {
-                                source: None,
-                                edited: now,
-                                comments: comments.marks(&key),
-                            },
+                        paragraphs.push(new_paragraphs.build(
+                            &part.part,
+                            &key,
                             template.as_ref(),
                             &mut ids,
-                        )?;
-                        if let (Some(template), Some(was)) = (&template, &template_was) {
-                            paragraph.formatting = formatting::rebase_paragraph(
-                                template.formatting.as_ref(),
-                                was,
-                                &now.mark,
-                            )?;
-                        }
-                        let id = para_ids.next().ok_or("every Word paragraph ID is taken")?;
-                        paragraph.para_id = Some(format!("{id:08X}"));
-                        paragraphs.push(paragraph);
+                        )?);
                     }
                     inserted.push((anchor, paragraphs));
                 }
@@ -458,6 +471,71 @@ impl Model {
                 }
             }
         }
+        let assigned = new_paragraphs.assigned.clone();
+        let document_path = self.document_path.clone();
+        let position_of = |blocks: &[BlockContent], key: &str| {
+            blocks.iter().position(|block| match block {
+                BlockContent::Paragraph(paragraph) => match edited_sources.get(key) {
+                    Some(source) => {
+                        source.part == document_path
+                            && paragraph.source_ordinal == Some(source.ordinal)
+                    }
+                    None => assigned
+                        .get(key)
+                        .is_some_and(|id| paragraph.para_id.as_ref() == Some(id)),
+                },
+                _ => false,
+            })
+        };
+        let mut cell_content = |story: &str, template: Option<&TableCell>| {
+            let template = template.and_then(|cell| {
+                cell.content.iter().find_map(|block| match block {
+                    BlockContent::Paragraph(paragraph) => Some(&**paragraph),
+                    _ => None,
+                })
+            });
+            edited
+                .order
+                .get(story)
+                .into_iter()
+                .flatten()
+                .map(|key| {
+                    new_paragraphs
+                        .build(&document_path, key, template, &mut ids)
+                        .map(|paragraph| BlockContent::Paragraph(Arc::new(paragraph)))
+                })
+                .collect()
+        };
+        let anchor_ordinal = |key: &str| {
+            edited_sources
+                .get(key)
+                .filter(|source| source.part == document_path)
+                .map(|source| source.ordinal)
+        };
+        let placed = tables::rebuild_body_tables(
+            &mut self.package.document.content,
+            &edited,
+            &before,
+            &tables::Anchors {
+                position: &position_of,
+                ordinal: &anchor_ordinal,
+            },
+            &mut cell_content,
+        )?;
+        drop(new_paragraphs);
+        let table_splice = placed
+            .filter(|_| !document_planned)
+            .filter(|_| {
+                same_blocks_beside_tables(&untouched_blocks, &self.package.document.content)
+            })
+            .map(|placed| {
+                tables::edited_tables_restructured(
+                    placed,
+                    &untouched_blocks,
+                    &self.package.document.content,
+                )
+            });
+
         let to_json = |comments: &Option<Vec<Comment>>| serde_json::to_value(comments).ok();
         if to_json(&comments.model) != to_json(&self.package.document.comments) {
             plan.patched_parts
@@ -511,7 +589,7 @@ impl Model {
             selective: None,
             paragraph_ids: Some(paragraph_ids),
         };
-        Ok((request, num_ids))
+        Ok((request, num_ids, table_splice))
     }
 
     fn comments(&self, doc: &EditingDoc, baseline: &EditingDoc) -> Result<Comments, String> {
@@ -755,6 +833,63 @@ fn new_comment(
     })
 }
 
+struct NewParagraphs<'a> {
+    edited: &'a Stories,
+    before: &'a Stories,
+    baseline_keys: &'a HashMap<SourceParagraph, String>,
+    comments: &'a Comments,
+    para_ids: Box<dyn Iterator<Item = u32> + 'a>,
+    assigned: HashMap<String, String>,
+}
+
+impl NewParagraphs<'_> {
+    fn build(
+        &mut self,
+        part: &str,
+        key: &str,
+        template: Option<&Paragraph>,
+        ids: &mut Ids,
+    ) -> Result<Paragraph, String> {
+        let now = self
+            .edited
+            .paragraphs
+            .get(key)
+            .ok_or_else(|| format!("paragraph {key} is not in its story"))?;
+        let mut paragraph = paragraph::rebuild(
+            &Rebuild {
+                source: None,
+                edited: now,
+                comments: self.comments.marks(key),
+            },
+            template,
+            ids,
+        )?;
+        let template_was = template
+            .and_then(|template| template.source_ordinal)
+            .and_then(|ordinal| {
+                self.baseline_keys.get(&SourceParagraph {
+                    part: part.to_owned(),
+                    ordinal,
+                })
+            })
+            .and_then(|key| self.before.paragraphs.get(key));
+        if let (Some(template), Some(was)) = (template, template_was) {
+            let mut was = was.mark.clone();
+            was.remove("_originalFormatting");
+            paragraph.formatting =
+                formatting::rebase_paragraph(template.formatting.as_ref(), &was, &now.mark)?;
+        }
+        let id = self
+            .para_ids
+            .next()
+            .ok_or("every Word paragraph ID is taken")?;
+        let id = format!("{id:08X}");
+        self.assigned.insert(key.to_owned(), id.clone());
+        paragraph.para_id = Some(id);
+        Ok(paragraph)
+    }
+}
+
 fn new_paragraph_groups(
     story: &str,
     order: &[String],
@@ -787,6 +922,62 @@ fn new_paragraph_groups(
         ));
     }
     Ok(groups)
+}
+
+fn unplanned_part(
+    part: &str,
+    edited_sources: &HashMap<String, SourceParagraph>,
+    baseline_keys: &HashMap<SourceParagraph, String>,
+    edited: &Stories,
+    before: &Stories,
+) -> SplicedPart {
+    let mut paragraphs: Vec<(u32, String)> = edited_sources
+        .iter()
+        .filter(|(_, source)| source.part == part)
+        .map(|(key, source)| (source.ordinal, key.clone()))
+        .collect();
+    paragraphs.sort_unstable();
+    let changed = paragraphs
+        .iter()
+        .filter(|(ordinal, key)| {
+            let was = baseline_keys
+                .get(&SourceParagraph {
+                    part: part.to_owned(),
+                    ordinal: *ordinal,
+                })
+                .and_then(|key| before.paragraphs.get(key));
+            match (edited.paragraphs.get(key), was) {
+                (Some(now), Some(was)) => now.units != was.units || now.mark != was.mark,
+                _ => true,
+            }
+        })
+        .map(|(ordinal, _)| *ordinal)
+        .collect();
+    let kept: HashSet<u32> = paragraphs.iter().map(|(ordinal, _)| *ordinal).collect();
+    let mut removed: Vec<u32> = baseline_keys
+        .keys()
+        .filter(|source| source.part == part && !kept.contains(&source.ordinal))
+        .map(|source| source.ordinal)
+        .collect();
+    removed.sort_unstable();
+    SplicedPart {
+        part: part.to_owned(),
+        paragraphs,
+        changed,
+        removed,
+        ..SplicedPart::default()
+    }
+}
+
+fn same_blocks_beside_tables(was: &[BlockContent], now: &[BlockContent]) -> bool {
+    let beside = |blocks: &[BlockContent]| -> Vec<Option<serde_json::Value>> {
+        blocks
+            .iter()
+            .filter(|block| !matches!(block, BlockContent::Table(_)))
+            .map(|block| serde_json::to_value(block).ok())
+            .collect()
+    };
+    beside(was) == beside(now)
 }
 
 fn for_containers(
