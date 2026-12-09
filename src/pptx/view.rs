@@ -1,5 +1,7 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWHEELSCROLLLINES, SystemParametersInfoW};
 
 use zgx::canvas::{CanvasText, Path, Stroke, TextAnchor, TextBaseline};
 use zgx::compose::prelude::*;
@@ -75,11 +77,41 @@ pub fn keys(app: &App, key: &Key, modifiers: &Modifiers) -> bool {
     true
 }
 
+#[derive(Default)]
+struct Travel {
+    distance: f32,
+    slides: i32,
+}
+
+impl Travel {
+    fn slides(&mut self, delta: f32, notch: f32) -> i32 {
+        if self.distance * delta < 0. {
+            *self = Self::default();
+        }
+        self.distance += delta;
+        let due = (self.distance / notch).round() as i32;
+        let step = due - self.slides;
+        self.slides = due;
+        step
+    }
+}
+
+/// The points zgx-desktop scrolls for one wheel notch: Windows' lines per notch at 100/3 points each,
+/// or 7/8 of the view when Windows scrolls a screen at a time.
+fn notch(page: f32) -> f32 {
+    let mut lines: u32 = 3;
+    unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast(), 0) };
+    if lines == u32::MAX { page * 0.875 } else { lines as f32 * 100. / 3. }
+}
+
 fn stage(app: &App, themes: Rc<Themes>) -> View {
     let room: Rc<Cell<(f32, f32)>> = Rc::new(Cell::new((0., 0.)));
+    let height = Rc::new(Cell::new(0.));
+    let travel = RefCell::new(Travel::default());
     let draw = {
-        let (app, room) = (app.clone(), room.clone());
+        let (app, room, height) = (app.clone(), room.clone(), height.clone());
         move |(w, h): (f32, f32)| {
+            height.set(h);
             app.revision.get();
             let index = app.slide.get();
             let zoom = app.zoom.get();
@@ -124,8 +156,10 @@ fn stage(app: &App, themes: Rc<Themes>) -> View {
                     let (x, y) = app.scroll.get();
                     app.scroll.set(((x + dx).clamp(0., rx), (y + dy).clamp(0., ry)));
                 } else if delta_y != 0. {
-                    let at = app.slide.get();
-                    app.go_to_slide(if delta_y > 0. { at + 1 } else { at.saturating_sub(1) });
+                    let step = travel.borrow_mut().slides(delta_y, notch(height.get()));
+                    if step != 0 {
+                        app.go_to_slide(app.slide.get().saturating_add_signed(step as isize));
+                    }
                 }
             }
             _ => {}
@@ -142,26 +176,21 @@ fn stage(app: &App, themes: Rc<Themes>) -> View {
         .on_event(events)
 }
 
-fn thumb(app: &App, index: usize, size: (f32, f32), themes: Rc<Themes>) -> View {
+fn thumb(app: &App, index: usize, size: (f32, f32)) -> View {
     let height = THUMB_WIDTH * size.1 / size.0;
     let current = {
         let slide = app.slide.clone();
         move || slide.get() == index
     };
-    let (ring, number_style) = (current.clone(), current.clone());
+    let (ring, edge, number_style) = (current.clone(), current.clone(), current);
     let draw = {
         let app = app.clone();
-        move |(w, h): (f32, f32)| {
+        move |(w, _): (f32, f32)| {
             app.revision.get();
-            let on = current();
-            let palette = theme::current(&themes);
             let mut canvas = Canvas::new();
             let deck = app.deck.borrow();
             if let Some(deck) = deck.as_ref() {
                 page(&mut canvas, deck, index, Placement { x: 0., y: 0., scale: w / deck.size.0 });
-            }
-            if !on {
-                canvas.stroke(Path::rectangle(Rect::new(0.5, 0.5, w - 1., h - 1.)), color(palette.hairline), Stroke { width: 1., ..Default::default() });
             }
             canvas
         }
@@ -182,10 +211,15 @@ fn thumb(app: &App, index: usize, size: (f32, f32), themes: Rc<Themes>) -> View 
                 })))
                 .child(
                     div()
-                        .p(2.)
+                        .p(1.)
                         .rounded(4.)
                         .reactive_style(move || if ring() { Styles::new().bg(theme::accent()) } else { Styles::new().bg(rgba(0)) })
-                        .child(canvas(draw).w(THUMB_WIDTH).h(height)),
+                        .child(
+                            div()
+                                .border(1.)
+                                .reactive_style(move || Styles::new().border_color(if edge() { theme::accent() } else { theme::hairline() }))
+                                .child(canvas(draw).w(THUMB_WIDTH).h(height)),
+                        ),
                 ),
         )
         .w_full()
@@ -217,16 +251,16 @@ fn thumb(app: &App, index: usize, size: (f32, f32), themes: Rc<Themes>) -> View 
         })
 }
 
-fn rail(app: &App, themes: Rc<Themes>) -> View {
+fn rail(app: &App) -> View {
     let size = app.deck.borrow().as_ref().map_or((1280., 720.), |d| d.size);
     let count = app.slide_count.clone();
     let rail_app = app.clone();
     component(move |cx| {
         let offset = cx.state(0_f32);
-        let (count, rail_app, themes) = (count.clone(), rail_app.clone(), themes.clone());
+        let (count, rail_app) = (count.clone(), rail_app.clone());
         scroll(offset).w(THUMB_WIDTH + 52.).h_full().bg(theme::chrome()).py(8.).px(4.).child(keyed(
             move || (0..count.get()).collect::<Vec<_>>(),
-            move |index, _| thumb(&rail_app, index, size, themes.clone()),
+            move |index, _| thumb(&rail_app, index, size),
         ))
     })
 }
@@ -309,10 +343,35 @@ pub fn viewer(app: &App, themes: Rc<Themes>) -> View {
                     .grow()
                     .min_h(0.)
                     .w_full()
-                    .child(rail(&app, themes.clone()))
+                    .child(rail(&app))
                     .child(div().w(1.).h_full().bg(theme::hairline()))
                     .child(div().grow().min_w(0.).h_full().overflow_hidden().child(stage(&app, themes.clone()))),
             )
             .child(bottom_bar(&app))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Travel;
+
+    fn slides(deltas: &[f32]) -> Vec<i32> {
+        let mut travel = Travel::default();
+        deltas.iter().map(|&d| travel.slides(d, 100.)).collect()
+    }
+
+    #[test]
+    fn an_eased_notch_moves_one_slide_once_half_of_it_arrives() {
+        assert_eq!(slides(&[30., 25., 20., 15., 10.]), [0, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_fast_swipe_skips_as_many_slides_as_notches() {
+        assert_eq!(slides(&[20., 240., 70., 4.]), [0, 3, 0, 0]);
+    }
+
+    #[test]
+    fn turning_back_starts_counting_again() {
+        assert_eq!(slides(&[60., -30., -30.]), [1, 0, -1]);
+    }
 }

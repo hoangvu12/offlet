@@ -237,7 +237,7 @@ fn file_label(path: &Path) -> View {
                 .grow()
                 .min_w(0.)
                 .gap(2.)
-                .child(text(name).text_size(14.).text_color(theme::ink()).truncate())
+                .child(text(name.clone()).text_size(14.).text_color(theme::ink()).truncate().tooltip(name))
                 .child(text(folder.clone()).text_size(12.).text_color(theme::muted()).truncate().tooltip(folder)),
         )
 }
@@ -267,7 +267,7 @@ fn open_menu(app: &App) -> View {
                 move || list.with(|v| v.iter().map(|r| r.path.clone()).collect::<Vec<_>>()),
                 move |path, _| {
                     let app = app.clone();
-                    menu_item(file_name(&path)).child(file_label(&path).py(2.)).on_click(move || app.open(path.clone()))
+                    menu_item(file_name(&path)).w_full().child(file_label(&path).py(2.)).on_click(move || app.open(path.clone()))
                 },
             )
         };
@@ -278,7 +278,7 @@ fn open_menu(app: &App) -> View {
         let choose = app.clone();
         let trigger = ghost("Open", Icon::FolderOpen, theme::ink()).child(div().text_color(theme::muted()).child(icon(Icon::ChevronDown, 12.)));
         menu("Open", cx.state(false), trigger)
-            .w(360.)
+            .w(480.)
             .child(recents)
             .child(div().w_full().child_when(has_recents, |_, _| div().w_full().h(1.).my(4.).bg(theme::hairline())))
             .child(menu_item("Open file…").shortcut("Ctrl+O").on_click(move || choose.choose_file()))
