@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
 use docx_edit::{
@@ -45,6 +45,21 @@ pub struct Engine {
     pending: Option<Marks>,
     styles: formatting::StyleList,
     source: Vec<u8>,
+    unsent: Unsent,
+}
+
+#[derive(Default)]
+struct Unsent {
+    whole: bool,
+    pages: BTreeSet<usize>,
+    shifts: Vec<(usize, i64)>,
+}
+
+pub struct Changes(Delta);
+
+enum Delta {
+    Whole(Layout),
+    Pages { count: usize, pages: Vec<(usize, DisplayPage)>, shifts: Vec<(usize, i64)>, outline: Outline },
 }
 
 pub type Selection = (Loc, Loc);
@@ -195,11 +210,22 @@ impl Engine {
             pending: None,
             styles,
             source: bytes.to_vec(),
+            unsent: Unsent { whole: true, ..Unsent::default() },
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by tests and by examples/docx_engine_bench.rs, which includes this file by path"))]
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    pub fn changes(&mut self) -> Changes {
+        let Unsent { whole, pages, shifts } = std::mem::take(&mut self.unsent);
+        if whole {
+            return Changes(Delta::Whole(self.layout.clone()));
+        }
+        let pages = pages.into_iter().filter_map(|index| Some((index, self.layout.list.pages.get(index)?.clone()))).collect();
+        Changes(Delta::Pages { count: self.layout.list.pages.len(), pages, shifts, outline: self.layout.outline.clone() })
     }
 
     pub fn build_rest(&mut self) -> Result<bool, String> {
@@ -212,11 +238,18 @@ impl Engine {
         let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
         self.engine.build_display_pages_frame(&unbuilt, epoch)?;
         self.engine.set_display_window(None);
-        self.layout.list = self
+        let list = self
             .engine
             .with_display_list(Clone::clone)
             .ok_or("the display list is not built")?;
+        self.replace_list(list);
         Ok(true)
+    }
+
+    fn replace_list(&mut self, list: DisplayList) {
+        let before = std::mem::replace(&mut self.layout.list, list);
+        let changed = self.layout.list.pages.iter().enumerate().filter(|(index, page)| before.pages.get(*index) != Some(page));
+        self.unsent.pages.extend(changed.map(|(index, _)| index));
     }
 
     pub fn prepare(&mut self) {
@@ -600,7 +633,9 @@ impl Engine {
     }
 
     fn snapshot(&mut self) -> Result<(), String> {
-        self.layout = snapshot(&self.engine)?;
+        let Layout { list, outline } = snapshot(&self.engine)?;
+        self.replace_list(list);
+        self.layout.outline = outline;
         self.mirror = None;
         self.patch = None;
         self.group = None;
@@ -892,10 +927,8 @@ impl Engine {
             .ok_or("the edited paragraph is not on its page")?
             + body;
         shown.primitives.splice(start.., rebuilt);
-        for later in &mut self.layout.list.pages[group.page + 1..] {
-            let body = later.watermark_primitive_count.unwrap_or(0);
-            shift_primitives(&mut later.primitives[body..], step);
-        }
+        let page = group.page;
+        self.edited_page(page, step);
         Ok(())
     }
 
@@ -1002,12 +1035,16 @@ impl Engine {
         };
         shift_primitives(&mut shown.primitives[end..], step);
         shown.primitives.splice(first..end, rebuilt);
-        for later in &mut self.layout.list.pages[patch.page + 1..] {
-            let body = later.watermark_primitive_count.unwrap_or(0);
-            shift_primitives(&mut later.primitives[body..], step);
-        }
         patch.shown_height = height;
+        let page = patch.page;
+        self.edited_page(page, step);
         Ok(())
+    }
+
+    fn edited_page(&mut self, page: usize, step: i64) {
+        self.layout.shift_pages(page + 1, step, &[]);
+        self.unsent.pages.insert(page);
+        self.unsent.shifts.push((page + 1, step));
     }
 }
 
@@ -1252,9 +1289,56 @@ fn caret_attrs(doc: &EditingDoc, at: &Loc) -> Result<Attrs, String> {
         .collect())
 }
 
+impl Changes {
+    pub fn pages(&self) -> Vec<&DisplayPage> {
+        match &self.0 {
+            Delta::Whole(layout) => layout.pages().iter().collect(),
+            Delta::Pages { pages, .. } => pages.iter().map(|(_, page)| page).collect(),
+        }
+    }
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self { list: DisplayList { contract_version: None, pages: Vec::new() }, outline: Outline(Vec::new()) }
+    }
+}
+
 impl Layout {
     pub fn pages(&self) -> &[DisplayPage] {
         &self.list.pages
+    }
+
+    pub fn apply_returning_changed_pages(&mut self, changes: Changes) -> Vec<usize> {
+        let (count, pages, shifts, outline) = match changes.0 {
+            Delta::Whole(layout) => {
+                *self = layout;
+                return (0..self.list.pages.len()).collect();
+            }
+            Delta::Pages { count, pages, shifts, outline } => (count, pages, shifts, outline),
+        };
+        let replaced: Vec<usize> = pages.iter().map(|(index, _)| *index).collect();
+        for (from, step) in shifts {
+            self.shift_pages(from, step, &replaced);
+        }
+        self.list.pages.truncate(count);
+        for (index, page) in pages {
+            match self.list.pages.get_mut(index) {
+                Some(shown) => *shown = page,
+                None => self.list.pages.push(page),
+            }
+        }
+        self.outline = outline;
+        replaced
+    }
+
+    fn shift_pages(&mut self, from: usize, step: i64, except: &[usize]) {
+        for (index, page) in self.list.pages.iter_mut().enumerate().skip(from) {
+            if !except.contains(&index) {
+                let body = page.watermark_primitive_count.unwrap_or(0);
+                shift_primitives(&mut page.primitives[body..], step);
+            }
+        }
     }
 
     pub fn hit(&self, page: usize, x: f64, y: f64) -> Option<Loc> {

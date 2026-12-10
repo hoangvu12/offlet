@@ -15,7 +15,7 @@ use zgx::scene::{CanvasView, Color, Rect};
 use zgx::theme::Themes;
 
 use super::clipboard;
-use super::engine::{Change, ClipParagraph, Engine, Layout, Selection};
+use super::engine::{Change, Changes, ClipParagraph, Engine, Layout, Selection};
 use super::engine::find::Query;
 use super::engine::formatting::{Command, Formatting, List, Marks, StyleList};
 use super::find::{self, Search};
@@ -45,6 +45,7 @@ struct Caret {
 pub struct Pages {
     host: Host,
     layout: Layout,
+    versions: Vec<u64>,
     glyphs: Glyphs,
     images: Images,
     frames: Vec<Rect>,
@@ -71,7 +72,8 @@ impl Pages {
     pub fn new(host: Host, update: Update) -> Self {
         let mut pages = Self {
             host,
-            layout: update.layout,
+            layout: Layout::default(),
+            versions: Vec::new(),
             glyphs: Glyphs::default(),
             images: Images::default(),
             frames: Vec::new(),
@@ -94,6 +96,7 @@ impl Pages {
             match_rects: Vec::new(),
         };
         pages.glyphs.add(update.outlines);
+        pages.take_layout(update.layout);
         pages.place_pages();
         pages.caret = pages.layout.first().map(|at| Caret { anchor: at.clone(), head: at, upstream: false, goal_x: None });
         pages
@@ -103,8 +106,20 @@ impl Pages {
         &self.host
     }
 
+    fn take_layout(&mut self, changes: Changes) {
+        let changed = self.layout.apply_returning_changed_pages(changes);
+        self.versions.resize(self.layout.pages().len(), 0);
+        for index in changed {
+            self.versions[index] += 1;
+        }
+    }
+
+    fn version(&self, index: usize) -> u64 {
+        self.versions.get(index).copied().unwrap_or(0)
+    }
+
     pub fn absorb(&mut self, update: Update) -> Option<Change> {
-        self.layout = update.layout;
+        self.take_layout(update.layout);
         self.glyphs.add(update.outlines);
         self.done = update.done;
         let before_save = update.done < self.saved_job;
@@ -482,7 +497,7 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
             let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
             let build = {
                 let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
-                move |index: usize, _: &mut zgx::compose::Context| page_view(&app, &pages, &size, index)
+                move |index: usize, cx: &mut zgx::compose::Context| page_view(cx, &app, &pages, &size, index)
             };
             keyed(
                 move || {
@@ -816,7 +831,16 @@ fn paste(app: &App, pages: &mut Pages) {
     pages.paste(text, crate::xlsx::html::clipboard_html());
 }
 
-fn page_view(app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize) -> View {
+fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize) -> View {
+    let version = cx.state(pages.borrow().version(index));
+    let watch = {
+        let (app, pages, version) = (app.clone(), pages.clone(), version.clone());
+        cx.runtime().effect(move || {
+            app.revision.get();
+            version.set(pages.borrow().version(index));
+        })
+    };
+    cx.retain(watch);
     let view = {
         let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
         move || {
@@ -827,9 +851,9 @@ fn page_view(app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, i
             CanvasView { x: x + frame.x * zoom, y: y + frame.y * zoom, scale: zoom }
         }
     };
-    let (app, pages) = (app.clone(), pages.clone());
+    let pages = pages.clone();
     canvas(move |_| {
-        app.revision.get();
+        version.get();
         let mut canvas = Canvas::new();
         let mut pages = pages.borrow_mut();
         let Pages { layout, glyphs, images, frames, .. } = &mut *pages;
