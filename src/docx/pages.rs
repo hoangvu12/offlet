@@ -20,8 +20,9 @@ use super::engine::find::Query;
 use super::engine::formatting::{Command, Formatting, List, Marks, StyleList};
 use super::find::{self, Search};
 use super::host::{Host, Update};
-use super::paint::{Glyphs, Images, paint_page};
+use super::paint::{Band, BandKey, Glyphs, Images, paint_bands, paint_cover, paint_sheet};
 use super::toolbar::toolbar;
+use super::view::pixel_scale;
 use crate::xlsx::find::Mode;
 use crate::app::{self, App, Landed, Writing, Written};
 use crate::theme;
@@ -33,6 +34,18 @@ const BLINK: Duration = Duration::from_millis(530);
 const SELECTION: Color = Color(51, 144, 255, 80);
 const MATCH: Color = Color(255, 200, 0, 90);
 const CLEAR: Color = Color(0, 0, 0, 0);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Layer {
+    Sheet,
+    Band(BandKey),
+    Cover,
+}
+
+struct Painted {
+    version: u64,
+    bands: Vec<(Band, u64)>,
+}
 
 #[derive(Clone, PartialEq)]
 struct Caret {
@@ -46,6 +59,8 @@ pub struct Pages {
     host: Host,
     layout: Layout,
     versions: Vec<u64>,
+    painted: Vec<Painted>,
+    stamps: u64,
     glyphs: Glyphs,
     images: Images,
     frames: Vec<Rect>,
@@ -74,6 +89,8 @@ impl Pages {
             host,
             layout: Layout::default(),
             versions: Vec::new(),
+            painted: Vec::new(),
+            stamps: 0,
             glyphs: Glyphs::default(),
             images: Images::default(),
             frames: Vec::new(),
@@ -116,6 +133,58 @@ impl Pages {
 
     fn version(&self, index: usize) -> u64 {
         self.versions.get(index).copied().unwrap_or(0)
+    }
+
+    fn bands(&mut self, index: usize) -> &[(Band, u64)] {
+        let version = self.version(index);
+        if self.painted.len() <= index {
+            self.painted.resize_with(index + 1, || Painted { version: u64::MAX, bands: Vec::new() });
+        }
+        if self.painted[index].version != version
+            && let Some(page) = self.layout.pages().get(index)
+        {
+            let old = std::mem::take(&mut self.painted[index].bands);
+            let mut stamps = self.stamps;
+            let bands = paint_bands(page, &self.glyphs, &mut self.images)
+                .into_iter()
+                .map(|band| {
+                    let kept = old.iter().find(|(was, _)| was.key == band.key && was.canvas == band.canvas);
+                    let stamp = kept.map_or_else(
+                        || {
+                            stamps += 1;
+                            stamps
+                        },
+                        |(_, stamp)| *stamp,
+                    );
+                    (band, stamp)
+                })
+                .collect();
+            self.stamps = stamps;
+            self.painted[index] = Painted { version, bands };
+        }
+        &self.painted[index].bands
+    }
+
+    fn band(&mut self, index: usize, key: &BandKey) -> Option<&(Band, u64)> {
+        self.bands(index).iter().find(|(band, _)| band.key == *key)
+    }
+
+    fn layers(&mut self, zoom: f32, scroll: (f32, f32), height: f32) -> Vec<(usize, Layer)> {
+        let margin = height / zoom / 2.;
+        let (from, to) = (scroll.1 - margin, scroll.1 + height / zoom + margin);
+        let mut layers = Vec::new();
+        for index in self.visible(zoom, scroll, height) {
+            let y = self.frames[index].y;
+            layers.push((index, Layer::Sheet));
+            for (band, _) in self.bands(index) {
+                let top = y + band.origin_y as f32;
+                if top + band.inked.end >= from && top + band.inked.start <= to {
+                    layers.push((index, Layer::Band(band.key.clone())));
+                }
+            }
+            layers.push((index, Layer::Cover));
+        }
+        layers
     }
 
     pub fn absorb(&mut self, update: Update) -> Option<Change> {
@@ -497,12 +566,16 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
             let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
             let build = {
                 let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
-                move |index: usize, cx: &mut zgx::compose::Context| page_view(cx, &app, &pages, &size, index)
+                move |(index, layer): (usize, Layer), cx: &mut zgx::compose::Context| match layer {
+                    Layer::Band(key) => band_view(cx, &app, &pages, &size, index, key),
+                    layer => page_view(cx, &app, &pages, &size, index, layer == Layer::Sheet),
+                }
             };
             keyed(
                 move || {
+                    app.revision.get();
                     let (zoom, scroll, (_, h)) = (app.zoom.get(), app.scroll.get(), size.get());
-                    pages.borrow().visible(zoom, scroll, h)
+                    pages.borrow_mut().layers(zoom, scroll, h)
                 },
                 build,
             )
@@ -831,7 +904,15 @@ fn paste(app: &App, pages: &mut Pages) {
     pages.paste(text, crate::xlsx::html::clipboard_html());
 }
 
-fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize) -> View {
+fn page_corner(app: &App, pages: &Pages, size: &Signal<(f32, f32)>, index: usize) -> (f32, f32, f32) {
+    let (zoom, scroll, (w, _), scale) = (app.zoom.get(), app.scroll.get(), size.get(), pixel_scale(app));
+    let (x, y) = pages.origin(zoom, scroll, w);
+    let frame = pages.frames.get(index).copied().unwrap_or(Rect::new(0., 0., 0., 0.));
+    let snap = |v: f32| (v * scale).round() / scale;
+    (snap(x + frame.x * zoom), snap(y + frame.y * zoom), scale)
+}
+
+fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize, sheet: bool) -> View {
     let version = cx.state(pages.borrow().version(index));
     let watch = {
         let (app, pages, version) = (app.clone(), pages.clone(), version.clone());
@@ -844,11 +925,8 @@ fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages
     let view = {
         let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
         move || {
-            let (zoom, scroll, (w, _)) = (app.zoom.get(), app.scroll.get(), size.get());
-            let pages = pages.borrow();
-            let (x, y) = pages.origin(zoom, scroll, w);
-            let frame = pages.frames.get(index).copied().unwrap_or(Rect::new(0., 0., 0., 0.));
-            CanvasView { x: x + frame.x * zoom, y: y + frame.y * zoom, scale: zoom }
+            let (x, y, _) = page_corner(&app, &pages.borrow(), &size, index);
+            CanvasView { x, y, scale: app.zoom.get() }
         }
     };
     let pages = pages.clone();
@@ -858,8 +936,12 @@ fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages
         let mut pages = pages.borrow_mut();
         let Pages { layout, glyphs, images, frames, .. } = &mut *pages;
         if let (Some(page), Some(frame)) = (layout.pages().get(index), frames.get(index)) {
-            canvas.shadow(Path::rectangle(Rect::new(0., 0., frame.width, frame.height)), Color(0, 0, 0, 48), Point::new(0., 1.), 3., 0.);
-            paint_page(&mut canvas, page, glyphs, images);
+            if sheet {
+                canvas.shadow(Path::rectangle(Rect::new(0., 0., frame.width, frame.height)), Color(0, 0, 0, 48), Point::new(0., 1.), 3., 0.);
+                paint_sheet(&mut canvas, page, glyphs, images);
+            } else {
+                paint_cover(&mut canvas, page, glyphs, images);
+            }
         }
         canvas
     })
@@ -869,6 +951,54 @@ fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages
     .top(0.)
     .w_full()
     .h_full()
+}
+
+fn band_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize, key: BandKey) -> View {
+    let stamp = cx.state(pages.borrow_mut().band(index, &key).map(|(_, stamp)| *stamp));
+    let watch = {
+        let (app, pages, stamp, key) = (app.clone(), pages.clone(), stamp.clone(), key.clone());
+        cx.runtime().effect(move || {
+            app.revision.get();
+            let now = pages.borrow_mut().band(index, &key).map(|(_, stamp)| *stamp);
+            if now.is_some() && now != stamp.with_untracked(|stamp| *stamp) {
+                stamp.set(now);
+            }
+        })
+    };
+    cx.retain(watch);
+    let reach = {
+        let (app, pages, key) = (app.clone(), pages.clone(), key.clone());
+        move || {
+            app.revision.get();
+            let (zoom, scale) = (app.zoom.get(), pixel_scale(&app));
+            let inked = pages.borrow_mut().band(index, &key).map_or(0. .. 0., |(band, _)| band.inked.clone());
+            ((inked.start * zoom * scale).floor() / scale, (inked.end * zoom * scale).ceil() / scale)
+        }
+    };
+    let view = {
+        let (app, reach) = (app.clone(), reach.clone());
+        move || CanvasView { x: 0., y: -reach().0, scale: app.zoom.get() }
+    };
+    let place = {
+        let (app, pages, size, key) = (app.clone(), pages.clone(), size.clone(), key.clone());
+        move || {
+            let (from, to) = reach();
+            let mut pages = pages.borrow_mut();
+            let (x, y, scale) = page_corner(&app, &pages, &size, index);
+            let zoom = app.zoom.get();
+            let width = pages.frames.get(index).map_or(0., |frame| frame.width * zoom);
+            let top = pages.band(index, &key).map_or(0., |(band, _)| (band.origin_y as f32 * zoom * scale).round() / scale);
+            Styles::new().left(x).top(y + top + from).w(width).h(to - from)
+        }
+    };
+    let pages = pages.clone();
+    canvas(move |_| {
+        stamp.get();
+        pages.borrow_mut().band(index, &key).map_or_else(Canvas::new, |(band, _)| band.canvas.clone())
+    })
+    .canvas_view(view)
+    .absolute()
+    .reactive_style(place)
 }
 
 fn move_caret(pages: &RefCell<Pages>, scroll: &Signal<(f32, f32)>, zoom: f32, key: &Key, modifiers: Modifiers, view: (f32, f32)) -> bool {
@@ -1013,7 +1143,9 @@ mod tests {
     use zgx::reactive::Runtime;
     use zgx::task::LatestReceiver;
 
-    use super::{Landed, Pages, move_caret};
+    use zgx::canvas::Canvas;
+
+    use super::{BandKey, Landed, Pages, move_caret};
     use crate::docx::host::Host;
     use crate::docx::sample;
 
@@ -1027,6 +1159,41 @@ mod tests {
                 None => std::thread::sleep(Duration::from_millis(5)),
             }
             assert!(Instant::now() < deadline, "the engine never answered");
+        }
+    }
+
+    #[test]
+    fn enter_and_backspace_move_the_bands_below_without_changing_their_drawing() {
+        let body: String = (1..=16)
+            .map(|n| format!(r#"<w:p w14:paraId="{:08X}"><w:r><w:t>Paragraph {n} says something about the number {n}.</w:t></w:r></w:p>"#, 0x1000_0000 + n))
+            .collect();
+        let (host, first) = Host::open(sample::docx(&body)).unwrap();
+        let mut pages = Pages::new(host, first);
+        let drawn = |pages: &mut Pages| pages.bands(0).iter().map(|(band, _)| (band.key.clone(), band.origin_y, band.canvas.clone())).collect::<Vec<_>>();
+        let before = drawn(&mut pages);
+        let at = Loc { story: "body".to_owned(), para: "10000003".to_owned(), offset: 0 };
+        let below = |bands: &[(BandKey, f64, Canvas)]| bands.iter().filter(|(_, top, _)| *top > before[1].1 + 40.).cloned().collect::<Vec<_>>();
+        assert!(below(&before).len() > 1, "the test needs several bands below the edit, not {}", below(&before).len());
+
+        pages.edit(move |engine| {
+            engine.select(at.clone(), at);
+            engine.enter()
+        });
+        settle(&mut pages);
+        let entered = drawn(&mut pages);
+
+        for (key, top, canvas) in below(&before) {
+            let (_, moved, now) = entered.iter().find(|(now, ..)| *now == key).unwrap_or_else(|| panic!("band {key:?} is gone after Enter"));
+            assert!(*moved > top, "band {key:?} stayed at {top} after Enter");
+            assert!(*now == canvas, "band {key:?} was drawn differently after Enter");
+        }
+
+        pages.edit(|engine| engine.backspace(false));
+        settle(&mut pages);
+        let merged = drawn(&mut pages);
+
+        for (key, top, canvas) in below(&before) {
+            assert!(merged.iter().any(|(now, at, drawn)| *now == key && *at == top && *drawn == canvas), "band {key:?} is not back as it was after Backspace");
         }
     }
 

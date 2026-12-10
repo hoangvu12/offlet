@@ -174,7 +174,7 @@ fn absorb(app: &App) {
     app.revision.set(app.revision.get().wrapping_add(1));
 }
 
-fn pixel_scale(app: &App) -> f32 {
+pub(super) fn pixel_scale(app: &App) -> f32 {
     let info = &app.window_info;
     let current = info.current_display.get();
     info.displays.with(|displays| current.and_then(|i| displays.get(i)).map_or(1., |d| d.scale_factor as f32))
