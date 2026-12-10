@@ -53,6 +53,33 @@ fn target(engine: &Engine) -> Loc {
         .expect("a glyph in the middle of page 10")
 }
 
+fn cell_target(engine: &Engine) -> Loc {
+    let (page, run) = engine
+        .layout()
+        .pages()
+        .iter()
+        .enumerate()
+        .skip(PAGE)
+        .find_map(|(page, shown)| {
+            shown.primitives.iter().find_map(|primitive| match primitive {
+                Primitive::GlyphRun(run)
+                    if run.attrs.cell.is_some()
+                        && run.attrs.doc_start.is_some()
+                        && run.text.contains('r') =>
+                {
+                    Some((page, run))
+                }
+                _ => None,
+            })
+        })
+        .expect("a table cell after page 10");
+    let glyph = &run.glyphs[0];
+    engine
+        .layout()
+        .hit(page, glyph.x + glyph.advance * 0.25, glyph.y - run.size * 0.3)
+        .expect("a glyph in a table cell")
+}
+
 fn type_at(engine: &mut Engine, at: &Loc, count: u32) -> Vec<f64> {
     (0..count)
         .map(|index| {
@@ -65,6 +92,12 @@ fn type_at(engine: &mut Engine, at: &Loc, count: u32) -> Vec<f64> {
             ms(started)
         })
         .collect()
+}
+
+fn idle(engine: &mut Engine) -> f64 {
+    let started = Instant::now();
+    engine.prepare();
+    ms(started)
 }
 
 fn glyph_runs(page: &DisplayPage) -> impl Iterator<Item = &GlyphRunPrimitive> {
@@ -154,6 +187,7 @@ fn main() {
 
     let started = Instant::now();
     let mut engine = Engine::open(&bytes).unwrap();
+    engine.build_rest().unwrap();
     println!("open: {:.0} ms, {} pages", ms(started), engine.layout().pages().len());
 
     let at = target(&engine);
@@ -187,6 +221,7 @@ fn main() {
         caret.y
     );
 
+    idle(&mut engine);
     let mut flushes = Vec::new();
     for _ in 0..5 {
         let at = target(&engine);
@@ -194,6 +229,7 @@ fn main() {
         let started = Instant::now();
         engine.flush().unwrap();
         flushes.push(ms(started));
+        idle(&mut engine);
     }
     println!(
         "full relayout on pause after 20 more keystrokes, 5 times: p50 {:.0} ms, max {:.0} ms",
@@ -202,6 +238,74 @@ fn main() {
     );
 
     let mut engine = Engine::open(&bytes).unwrap();
+    engine.build_rest().unwrap();
+    idle(&mut engine);
+    let cell = cell_target(&engine);
+    let samples = type_at(&mut engine, &cell, 100);
+    println!(
+        "table cell, 100 keystrokes in {} on page {}: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+        cell.story,
+        engine.layout().caret(&cell).unwrap().page_index + 1,
+        percentile(&samples, 0.5),
+        percentile(&samples, 0.95),
+        percentile(&samples, 1.0),
+    );
+    engine.flush().unwrap();
+    idle(&mut engine);
+
+    let mut enters = Vec::new();
+    let mut merges = Vec::new();
+    let mut typed_after = Vec::new();
+    let mut pauses = Vec::new();
+    let mut idles = Vec::new();
+    for _ in 0..5 {
+        let at = target(&engine);
+        engine.select(at.clone(), at);
+        let started = Instant::now();
+        engine.enter().unwrap();
+        enters.push(ms(started));
+        let (_, head) = engine.selection().unwrap().clone();
+        typed_after.extend(type_at(&mut engine, &head, 10));
+        let started = Instant::now();
+        engine.flush().unwrap();
+        pauses.push(ms(started));
+        idles.push(idle(&mut engine));
+        engine.select(head.clone(), head);
+        let started = Instant::now();
+        engine.backspace(false).unwrap();
+        merges.push(ms(started));
+        let started = Instant::now();
+        engine.flush().unwrap();
+        pauses.push(ms(started));
+        idles.push(idle(&mut engine));
+    }
+    println!(
+        "Enter mid-paragraph on page {}, 5 times: p50 {:.0} ms, max {:.0} ms; 10 keys typed after each: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+        PAGE + 1,
+        percentile(&enters, 0.5),
+        percentile(&enters, 1.0),
+        percentile(&typed_after, 0.5),
+        percentile(&typed_after, 0.95),
+        percentile(&typed_after, 1.0),
+    );
+    println!(
+        "Backspace merge at a paragraph start, 5 times: p50 {:.0} ms, max {:.0} ms",
+        percentile(&merges, 0.5),
+        percentile(&merges, 1.0)
+    );
+    println!(
+        "full relayout on pause after each Enter and Backspace, 10 times: p50 {:.0} ms, max {:.0} ms",
+        percentile(&pauses, 0.5),
+        percentile(&pauses, 1.0)
+    );
+    println!(
+        "idle work after each of those pauses (the edit mirror), 10 times: p50 {:.0} ms, max {:.0} ms",
+        percentile(&idles, 0.5),
+        percentile(&idles, 1.0)
+    );
+
+    let mut engine = Engine::open(&bytes).unwrap();
+    engine.build_rest().unwrap();
     let at = target(&engine);
     type_at(&mut engine, &at, 20);
     let patched = engine.layout().pages()[PAGE].clone();

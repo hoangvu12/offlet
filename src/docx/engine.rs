@@ -9,7 +9,7 @@ use docx_edit::{
 use docx_layout::display_list::{DisplayList, DisplayPage, GlyphRunPrimitive, Primitive};
 use docx_layout::hit::{self, CaretRect, HitRegion, RangeRect, VerticalDirection};
 use docx_layout::measure_blocks::{FontRequirement, MeasurementConfig, measure_block};
-use docx_layout::types::{BlockExtent, LayoutBlock, MeasuredBlock};
+use docx_layout::types::{BlockExtent, Input, LayoutBlock, LayoutOptions, MeasuredBlock};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -36,6 +36,8 @@ pub struct Engine {
     layout: Layout,
     mirror: Option<Mirror>,
     patch: Option<Patch>,
+    group: Option<Group>,
+    stale: bool,
     edits: Vec<Edit>,
     history: DocUndoManager,
     change: Option<Change>,
@@ -83,7 +85,17 @@ struct Patch {
     delta: i64,
 }
 
+struct Group {
+    page: usize,
+    fragment: usize,
+    replaced: usize,
+    blocks: Vec<Value>,
+    templates: HashMap<String, Value>,
+    delta: i64,
+}
+
 struct Mirror {
+    layout_options: LayoutOptions,
     measured: Vec<Entry>,
     blocks: HashMap<String, usize>,
     paragraphs: HashMap<String, String>,
@@ -108,6 +120,7 @@ struct Entry {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Head {
+    kind: Option<String>,
     id: Option<Value>,
     para_id: Option<String>,
 }
@@ -173,6 +186,8 @@ impl Engine {
             layout,
             mirror: None,
             patch: None,
+            group: None,
+            stale: false,
             edits: Vec::new(),
             history,
             change: None,
@@ -204,16 +219,22 @@ impl Engine {
         Ok(true)
     }
 
+    pub fn prepare(&mut self) {
+        if self.mirror.is_none() && !self.has_pending() {
+            self.mirror = mirror(&self.engine).ok();
+        }
+    }
+
     pub fn insert(&mut self, at: &Loc, text: &str) -> Result<(), String> {
         self.change = Some(Change::Edited);
-        let fast = at.story == BODY
+        let fast = in_body(&at.story)
             && !text.is_empty()
             && !text.chars().any(char::is_control)
             && self.prepare_patch(&at.para);
         if fast {
             let pos = self.layout.outline.pos(at).ok_or("no such position")?;
-            if self.patch_block(|block| insert_into_block(block, pos, text, at.offset == 0)) {
-                let inserted = text.encode_utf16().count() as i64;
+            let inserted = text.encode_utf16().count() as i64;
+            if self.patch_block(&at.para, pos, inserted, |block| insert_into_block(block, pos, text, at.offset == 0)) {
                 self.queue_insert(at, text);
                 self.layout.outline.splice(at, inserted, 0, text);
                 return self.repaint(inserted).or_else(|_| self.flush());
@@ -229,10 +250,10 @@ impl Engine {
             return Err("delete needs a forward range in one story".to_owned());
         }
         self.change = Some(Change::Edited);
-        if from.story == BODY && from.para == to.para && self.prepare_patch(&from.para) {
+        if in_body(&from.story) && from.para == to.para && self.prepare_patch(&from.para) {
             let start = self.layout.outline.pos(from).ok_or("no such position")?;
             let end = self.layout.outline.pos(to).ok_or("no such position")?;
-            if self.patch_block(|block| delete_from_block(block, start, end)) {
+            if self.patch_block(&from.para, end, start - end, |block| delete_from_block(block, start, end)) {
                 self.edits.push(Edit::Delete(from.clone(), to.clone()));
                 self.layout.outline.splice(from, start - end, to.offset - from.offset, "");
                 return self.repaint(start - end).or_else(|_| self.flush());
@@ -244,9 +265,18 @@ impl Engine {
     }
 
     pub fn flush(&mut self) -> Result<(), String> {
+        self.commit()?;
+        match self.stale {
+            true => self.relayout(),
+            false => Ok(()),
+        }
+    }
+
+    fn commit(&mut self) -> Result<(), String> {
         if self.edits.is_empty() {
             return Ok(());
         }
+        self.stale = true;
         self.history.add_undo_barrier();
         let doc = self.engine.doc();
         let ctx = edit_ctx();
@@ -260,11 +290,11 @@ impl Engine {
             }
             .map_err(|e| e.to_string())?;
         }
-        self.relayout()
+        Ok(())
     }
 
     pub fn has_pending(&self) -> bool {
-        !self.edits.is_empty()
+        !self.edits.is_empty() || self.stale
     }
 
     pub fn undo(&mut self, redo: bool) -> Result<bool, String> {
@@ -348,7 +378,9 @@ impl Engine {
 
     pub fn enter(&mut self) -> Result<(), String> {
         let at = self.take_selection()?;
-        self.flush()?;
+        let grouped = at.story == BODY && self.grouped(&[&at.para]);
+        let pos = self.layout.outline.pos(&at);
+        self.commit()?;
         self.history.add_undo_barrier();
         let position = self.locate(&at)?;
         let split = self
@@ -357,12 +389,18 @@ impl Engine {
             .split_paragraph(&edit_ctx(), position, None)
             .map_err(|e| e.to_string())?;
         self.change = Some(Change::Edited);
-        self.relayout()?;
-        self.put(Loc {
-            story: at.story,
-            para: split.second_para_id,
-            offset: 0,
-        });
+        self.stale = true;
+        let second = Loc { story: at.story.clone(), para: split.second_para_id, offset: 0 };
+        let patched = grouped
+            && pos.is_some_and(|pos| self.split_group(&at.para, pos, &second.para))
+            && {
+                self.layout.outline.split(&at, &second.para);
+                self.repaint(2).is_ok()
+            };
+        if !patched {
+            self.relayout()?;
+        }
+        self.put(second);
         Ok(())
     }
 
@@ -466,20 +504,37 @@ impl Engine {
     }
 
     fn merge(&mut self, para: &str, direction: MergeDirection) -> Result<(), String> {
-        self.flush()?;
+        let neighbours = self.layout.outline.neighbours(para, direction);
+        let grouped = neighbours.as_ref().is_some_and(|(first, second)| first.story == BODY && second.story == BODY && self.grouped(&[&first.para, &second.para]));
+        self.commit()?;
         self.history.add_undo_barrier();
         let Ok(receipt) = self
             .engine
             .doc()
             .merge_paragraphs(&edit_ctx(), para, direction)
         else {
-            return Ok(());
+            return self.flush();
         };
         self.change = Some(Change::Edited);
-        self.relayout()?;
-        if let Some(range) = receipt.range {
+        self.stale = true;
+        let survivor = receipt.range.map(|range| {
             let lead = self.layout.outline.find(&range.start).map_or(0, |index| self.layout.outline.0[index].lead);
-            self.put(Loc { offset: range.start.offset.saturating_sub(lead), ..range.start });
+            Loc { offset: range.start.offset.saturating_sub(lead), ..range.start }
+        });
+        let patched = match (grouped, &neighbours, &survivor) {
+            (true, Some((first, second)), Some(survivor)) => {
+                self.merge_group(&first.para, &second.para, &survivor.para) && {
+                    self.layout.outline.merge(&first.para, &second.para, &survivor.para);
+                    self.repaint(-2).is_ok()
+                }
+            }
+            _ => false,
+        };
+        if !patched {
+            self.relayout()?;
+        }
+        if let Some(survivor) = survivor {
+            self.put(survivor);
         }
         Ok(())
     }
@@ -508,7 +563,7 @@ impl Engine {
     }
 
     pub fn depth(&self) -> usize {
-        self.history.undo_depth() + usize::from(self.has_pending())
+        self.history.undo_depth() + usize::from(!self.edits.is_empty())
     }
 
     pub fn take_change(&mut self) -> Option<Change> {
@@ -539,6 +594,8 @@ impl Engine {
         self.layout = snapshot(&self.engine)?;
         self.mirror = None;
         self.patch = None;
+        self.group = None;
+        self.stale = false;
         Ok(())
     }
 
@@ -561,7 +618,7 @@ impl Engine {
     }
 
     fn prepare_patch(&mut self, para: &str) -> bool {
-        if self.patch.as_ref().is_some_and(|patch| patch.para == para) {
+        if self.patch.as_ref().is_some_and(|patch| patch.para == para) || self.group.as_ref().is_some_and(|group| group.index(para).is_some()) {
             return true;
         }
         if self.flush().is_err() {
@@ -591,21 +648,24 @@ impl Engine {
                     .map(move |(index, fragment)| (page, index, fragment))
             });
         let (page, fragment, value) = found.next()?;
-        if found.next().is_some()
-            || value["kind"] != "paragraph"
-            || value["fromLine"] != 0
-            || value["carriedToNext"] == true
-        {
+        if found.next().is_some() || value["carriedToNext"] == true || value["carriedFromPrev"] == true {
             return None;
         }
         let entry = &mirror.measured[mirror.blocks[key]];
-        let Ok(BlockExtent::Paragraph(extent)) = serde_json::from_str(entry.measure.get()) else {
-            return None;
+        let extent: BlockExtent = serde_json::from_str(entry.measure.get()).ok()?;
+        let whole = match (&extent, value["kind"].as_str()) {
+            (BlockExtent::Paragraph(extent), Some("paragraph")) => {
+                value["fromLine"] == 0 && value["toLine"].as_u64()? == extent.lines.len() as u64
+            }
+            (BlockExtent::Table(extent), Some("table")) => {
+                value["rowStart"] == 0 && value["rowEnd"].as_u64()? == extent.rows.len() as u64 && mirror.pages[page]["columns"].is_null()
+            }
+            _ => false,
         };
-        if value["toLine"].as_u64()? != extent.lines.len() as u64 {
+        if !whole {
             return None;
         }
-        let lines_height = extent.lines.iter().map(|line| line.line_height).sum();
+        let lines_height = extent_height(&extent)?;
         Some(Patch {
             para: para.to_owned(),
             key: key.clone(),
@@ -618,12 +678,43 @@ impl Engine {
         })
     }
 
-    fn patch_block(&mut self, edit: impl FnOnce(&mut Value) -> Option<()>) -> bool {
+    fn patch_block(&mut self, para: &str, from: i64, delta: i64, edit: impl FnOnce(&mut Value) -> Option<()>) -> bool {
+        if let Some(group) = &mut self.group {
+            let Some(index) = group.index(para) else { return false };
+            let mut block = group.blocks[index].clone();
+            if block["runs"].as_array().is_some_and(Vec::is_empty)
+                && let Some(mut run) = group.templates.get(para).cloned()
+            {
+                let at = block["pmStart"].as_f64().unwrap_or(0.0) + 1.0;
+                run["text"] = json!("");
+                run["pmStart"] = json!(at);
+                run["pmEnd"] = json!(at);
+                block["runs"] = json!([run]);
+            }
+            if edit(&mut block).is_none() {
+                return false;
+            }
+            group.blocks[index] = block;
+            for later in &mut group.blocks[index + 1..] {
+                shift_positions(later, delta);
+            }
+            return true;
+        }
         let Some(patch) = &mut self.patch else {
             return false;
         };
         let mut block = patch.block.clone();
-        if edit(&mut block).is_none() {
+        let edited = match paragraph_pointer(&block, &patch.para) {
+            Some(pointer) if !pointer.is_empty() => (|| {
+                let mut paragraph = block.pointer_mut(&pointer)?.take();
+                edit(&mut paragraph)?;
+                shift_positions_from(&mut block, from as f64, delta);
+                *block.pointer_mut(&pointer)? = paragraph;
+                Some(())
+            })(),
+            _ => edit(&mut block),
+        };
+        if edited.is_none() {
             self.patch = None;
             return false;
         }
@@ -631,7 +722,178 @@ impl Engine {
         true
     }
 
+    fn grouped(&mut self, paras: &[&str]) -> bool {
+        let held = |engine: &Self, para: &str| engine.group.as_ref().is_some_and(|group| group.index(para).is_some());
+        let lead = paras.iter().copied().find(|para| held(self, para)).unwrap_or(paras[0]);
+        if !self.prepare_patch(lead) {
+            return false;
+        }
+        if self.group.is_none() {
+            let Some(patch) = self.patch.take() else { return false };
+            if patch.block["kind"] != "paragraph" {
+                return false;
+            }
+            self.group = Some(Group { page: patch.page, fragment: patch.fragment, replaced: 1, blocks: vec![patch.block], templates: HashMap::new(), delta: patch.delta });
+        }
+        paras.iter().all(|para| self.extend_group(para))
+    }
+
+    fn extend_group(&mut self, para: &str) -> bool {
+        let (Some(group), Some(mirror)) = (&mut self.group, &self.mirror) else { return false };
+        if group.index(para).is_some() {
+            return true;
+        }
+        let Some(key) = mirror.paragraphs.get(para) else { return false };
+        let fragments = mirror.pages[group.page]["fragments"].as_array().map_or(&[][..], Vec::as_slice);
+        let before = group.fragment.checked_sub(1);
+        let after = group.fragment + group.replaced;
+        let Some(at) = [before, Some(after)].into_iter().flatten().find(|&at| fragments.get(at).is_some_and(|fragment| block_key(&fragment["blockId"]) == *key)) else {
+            return false;
+        };
+        let entry = &mirror.measured[mirror.blocks[key]];
+        let whole = serde_json::from_str::<BlockExtent>(entry.measure.get()).ok().is_some_and(|extent| match extent {
+            BlockExtent::Paragraph(extent) => fragments[at]["fromLine"] == 0 && fragments[at]["toLine"].as_u64() == Some(extent.lines.len() as u64),
+            _ => false,
+        });
+        let Some(mut block) = serde_json::from_str::<Value>(entry.block.get()).ok().filter(|_| whole && fragments[at]["kind"] == "paragraph") else {
+            return false;
+        };
+        if at == after {
+            shift_positions(&mut block, group.delta);
+            group.blocks.push(block);
+        } else {
+            group.blocks.insert(0, block);
+            group.fragment = at;
+        }
+        group.replaced += 1;
+        true
+    }
+
+    fn split_group(&mut self, para: &str, pos: i64, second: &str) -> bool {
+        let Some(group) = &mut self.group else { return false };
+        let Some(index) = group.index(para) else { return false };
+        let Some((first, rest)) = split_block(&group.blocks[index], pos, second) else { return false };
+        let inherited = group.templates.get(para).cloned();
+        let (head, tail) = (&first["runs"], &rest["runs"]);
+        if let Some(run) = tail.as_array().and_then(|runs| runs.first()).cloned().or_else(|| inherited.clone()).filter(|_| head.as_array().is_some_and(Vec::is_empty)) {
+            group.templates.insert(para.to_owned(), run);
+        }
+        if let Some(run) = head.as_array().and_then(|runs| runs.last()).cloned().or(inherited).filter(|_| tail.as_array().is_some_and(Vec::is_empty)) {
+            group.templates.insert(second.to_owned(), run);
+        }
+        group.blocks.splice(index..=index, [first, rest]);
+        for later in &mut group.blocks[index + 2..] {
+            shift_positions(later, 2);
+        }
+        true
+    }
+
+    fn merge_group(&mut self, first: &str, second: &str, survivor: &str) -> bool {
+        let Some(group) = &mut self.group else { return false };
+        let (Some(index), Some(next)) = (group.index(first), group.index(second)) else { return false };
+        if next != index + 1 {
+            return false;
+        }
+        let Some(merged) = merge_blocks(&group.blocks[index], &group.blocks[next], survivor) else { return false };
+        group.blocks.splice(index..=next, [merged]);
+        for later in &mut group.blocks[index + 1..] {
+            shift_positions(later, -2);
+        }
+        true
+    }
+
+    fn repaint_group(&mut self, step: i64) -> Result<(), String> {
+        let group = self.group.as_mut().ok_or("no group")?;
+        let mirror = self.mirror.as_ref().ok_or("no mirror")?;
+        group.delta += step;
+        let page = &mirror.pages[group.page];
+        let fragments = page["fragments"].as_array().ok_or("page has no fragments")?;
+        let lead = &fragments[group.fragment];
+        let width = lead["width"].as_f64().ok_or("the fragment has no width")?;
+        let mut measured = Vec::new();
+        for block in &group.blocks {
+            let mut block: LayoutBlock = serde_json::from_value(block.clone()).map_err(|e| e.to_string())?;
+            let measure = measure_block(&mut block, width, &self.measurement)?;
+            measured.push(MeasuredBlock { block, measure });
+        }
+        for fragment in &fragments[group.fragment + group.replaced..] {
+            let entry = &mirror.measured[*mirror.blocks.get(&block_key(&fragment["blockId"])).ok_or("fragment has no block")?];
+            let mut block: Value = serde_json::from_str(entry.block.get()).map_err(|e| e.to_string())?;
+            shift_positions(&mut block, group.delta);
+            measured.push(MeasuredBlock {
+                block: serde_json::from_value(block).map_err(|e| e.to_string())?,
+                measure: serde_json::from_str(entry.measure.get()).map_err(|e| e.to_string())?,
+            });
+        }
+        let lay = |measured: Vec<MeasuredBlock>, options: LayoutOptions| -> Result<(Input, Value), String> {
+            let mut input = Input { measured, options };
+            let layout = docx_layout::compute_layout_input(&mut input).map_err(|e| e.to_string())?;
+            let placed = serde_json::to_value(&layout.pages.first().ok_or("the layout has no page")?.fragments).map_err(|e| e.to_string())?;
+            Ok((input, placed))
+        };
+        let (mut input, mut placed) = lay(measured.clone(), mirror.layout_options.clone())?;
+        let lower = lead["y"].as_f64().unwrap_or(0.0) - placed[0]["y"].as_f64().unwrap_or(0.0);
+        if lower.abs() > 0.01 {
+            let mut options = mirror.layout_options.clone();
+            for margins in options.margins.iter_mut().chain(&mut options.final_margins) {
+                margins.top += lower;
+            }
+            (input, placed) = lay(measured, options)?;
+        }
+        let placed = placed.as_array().ok_or("the layout has no fragments")?;
+        let first = placed.first().ok_or("the layout has no fragments")?;
+        let (dx, dy) = (
+            lead["x"].as_f64().unwrap_or(0.0) - first["x"].as_f64().unwrap_or(0.0),
+            lead["y"].as_f64().unwrap_or(0.0) - first["y"].as_f64().unwrap_or(0.0),
+        );
+        let bottom = page["size"]["h"].as_f64().zip(page["margins"]["bottom"].as_f64()).map(|(h, margin)| h - margin).ok_or("the page has no size")?;
+        let mut kept = Vec::new();
+        for fragment in placed {
+            let mut fragment = fragment.clone();
+            let y = fragment["y"].as_f64().unwrap_or(0.0) + dy;
+            if y + fragment["height"].as_f64().unwrap_or(0.0) > bottom + 0.5 {
+                break;
+            }
+            fragment["y"] = json!(y);
+            fragment["x"] = json!(fragment["x"].as_f64().unwrap_or(0.0) + dx);
+            if let Some(fields) = fragment.as_object_mut() {
+                fields.remove("resolvedLines");
+            }
+            kept.push(fragment);
+        }
+        let measured: Vec<String> = input.measured.iter().map(serde_json::to_string).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        let mut shell = page.clone();
+        shell["fragments"] = Value::Array(kept);
+        let built = docx_layout::build_display_list_value(&format!(
+            r#"{{"measured":[{}],"options":{},"layout":{{"pageSize":{},"pageGap":{},"pages":[{}]}},"fontChains":{}}}"#,
+            measured.join(","),
+            mirror.options.get(),
+            mirror.page_size,
+            mirror.page_gap,
+            shell,
+            json!(self.chains),
+        ))?;
+        let rebuilt = built.pages.into_iter().next().ok_or("the build has no page")?.primitives;
+        let key = paragraph_key(&group.blocks[0]).ok_or("the group has no paragraph")?;
+        let shown = &mut self.layout.list.pages[group.page];
+        let body = shown.watermark_primitive_count.unwrap_or(0);
+        let start = shown.primitives[body..]
+            .iter()
+            .position(|primitive| attrs(primitive).para_id.as_deref() == Some(key.as_str()))
+            .ok_or("the edited paragraph is not on its page")?
+            + body;
+        shown.primitives.splice(start.., rebuilt);
+        for later in &mut self.layout.list.pages[group.page + 1..] {
+            let body = later.watermark_primitive_count.unwrap_or(0);
+            shift_primitives(&mut later.primitives[body..], step);
+        }
+        Ok(())
+    }
+
     fn repaint(&mut self, step: i64) -> Result<(), String> {
+        if self.group.is_some() {
+            return self.repaint_group(step);
+        }
         let patch = self.patch.as_mut().ok_or("no patch")?;
         let mirror = self.mirror.as_ref().ok_or("no mirror")?;
         patch.delta += step;
@@ -642,15 +904,21 @@ impl Engine {
         let mut block: LayoutBlock =
             serde_json::from_value(patch.block.clone()).map_err(|e| e.to_string())?;
         let original = &fragments[patch.fragment];
-        let width = original["width"].as_f64().ok_or("fragment has no width")?;
+        let table = original["kind"] == "table";
+        let width = match table {
+            true => page["size"]["w"].as_f64().zip(page["margins"]["left"].as_f64()).zip(page["margins"]["right"].as_f64()).map(|((w, left), right)| w - left - right),
+            false => original["width"].as_f64(),
+        }
+        .ok_or("the fragment has no width")?;
         let measure = measure_block(&mut block, width, &self.measurement)?;
-        let BlockExtent::Paragraph(extent) = &measure else {
-            return Err("the paragraph measured as another kind".to_owned());
-        };
-        let height: f64 = extent.lines.iter().map(|line| line.line_height).sum();
+        let height = extent_height(&measure).ok_or("the block measured as another kind")?;
         let grown = height - patch.lines_height;
         let mut edited = original.clone();
-        edited["toLine"] = json!(extent.lines.len());
+        match &measure {
+            BlockExtent::Paragraph(extent) => edited["toLine"] = json!(extent.lines.len()),
+            BlockExtent::Table(extent) => edited["width"] = json!(extent.total_width),
+            _ => {}
+        }
         edited["height"] = json!(original["height"].as_f64().unwrap_or(0.0) + grown);
         shift_value(&mut edited["pmEnd"], patch.delta);
         let mut placed = vec![edited];
@@ -703,9 +971,14 @@ impl Engine {
             .ok_or("the build has no page")?
             .primitives;
 
+        let cell_prefix = format!("{}-", patch.key);
         let ours = |primitive: &Primitive| {
-            para_id(primitive) == Some(patch.para.as_str())
-                || attrs(primitive).block_key.as_deref() == Some(patch.key.as_str())
+            let attrs = attrs(primitive);
+            let inside = match table {
+                true => attrs.cell.as_ref().and_then(|cell| cell.cell_id.as_deref()).is_some_and(|id| id.starts_with(&cell_prefix)),
+                false => attrs.para_id.as_deref() == Some(patch.para.as_str()),
+            };
+            inside || attrs.block_key.as_deref() == Some(patch.key.as_str())
         };
         let shown = &mut self.layout.list.pages[patch.page];
         let body = shown.watermark_primitive_count.unwrap_or(0);
@@ -714,14 +987,9 @@ impl Engine {
             .position(|primitive| ours(primitive))
             .ok_or("the edited paragraph is not on its page")?
             + body;
-        let end = if reflow {
-            shown.primitives.len()
-        } else {
-            first
-                + shown.primitives[first..]
-                    .iter()
-                    .take_while(|primitive| ours(primitive))
-                    .count()
+        let end = match reflow {
+            true => shown.primitives.len(),
+            false => shown.primitives.iter().rposition(|primitive| ours(primitive)).map_or(first, |last| last + 1),
         };
         shift_primitives(&mut shown.primitives[end..], step);
         shown.primitives.splice(first..end, rebuilt);
@@ -833,6 +1101,12 @@ fn mirror(engine: &EngineSession) -> Result<Mirror, String> {
         };
         let Some(id) = block.id else { continue };
         let key = block_key(&id);
+        if block.kind.as_deref() == Some("table") {
+            let table: Value = serde_json::from_str(entry.block.get()).map_err(|e| e.to_string())?;
+            for para in nested_paragraphs(&table) {
+                paragraph_blocks.insert(para, key.clone());
+            }
+        }
         paragraph_blocks.insert(block.para_id.unwrap_or_else(|| key.clone()), key.clone());
         blocks.entry(key).or_insert(index);
     }
@@ -843,6 +1117,7 @@ fn mirror(engine: &EngineSession) -> Result<Mirror, String> {
         return Err("the layout has no pages".to_owned());
     };
     Ok(Mirror {
+        layout_options: serde_json::from_str(kernel.options.get()).map_err(|e| e.to_string())?,
         measured: kernel.measured,
         blocks,
         paragraphs: paragraph_blocks,
@@ -1207,6 +1482,68 @@ impl Outline {
         Some(paragraph.loc(display - extra))
     }
 
+    fn split(&mut self, at: &Loc, second: &str) {
+        let Some(index) = self.find(at) else { return };
+        let Some(pos) = self.pos(at) else { return };
+        let first = &mut self.0[index];
+        let offset = (at.offset as usize).min(first.text.len());
+        let display = u64::try_from(pos).unwrap_or(0) - (first.start + 1);
+        let cut = offset as u32;
+        let carried = first.marks.iter().rev().find(|(at, _)| *at <= cut).map(|(_, marks)| (0, marks.clone()));
+        let rest = Paragraph {
+            story: first.story.clone(),
+            para: second.to_owned(),
+            text: first.text.split_off(offset),
+            start: first.start + display + 2,
+            length: first.length - display,
+            controls: first.controls.iter().filter(|[at, _]| *at >= offset as u64).map(|[at, units]| [at - offset as u64, *units]).collect(),
+            lead: 0,
+            marks: carried.into_iter().chain(first.marks.iter().filter(|(at, _)| *at > cut).map(|(at, marks)| (at - cut, marks.clone()))).collect(),
+            look: first.look.clone(),
+        };
+        first.marks.retain(|(at, _)| *at <= cut);
+        first.length = display;
+        first.controls.retain(|[at, _]| *at < offset as u64);
+        let start = first.start;
+        for paragraph in &mut self.0[index + 1..] {
+            if paragraph.start > start {
+                paragraph.start += 2;
+            }
+        }
+        self.0.insert(index + 1, rest);
+    }
+
+    fn merge(&mut self, first: &str, second: &str, survivor: &str) {
+        let Some(index) = self.0.iter().position(|paragraph| paragraph.para == first) else { return };
+        if self.0.get(index + 1).is_none_or(|next| next.para != second) {
+            return;
+        }
+        let rest = self.0.remove(index + 1);
+        let kept = &mut self.0[index];
+        let shift = kept.text.len() as u64;
+        kept.controls.extend(rest.controls.iter().map(|[at, units]| [at + shift, *units]));
+        kept.marks.retain(|(at, _)| u64::from(*at) < shift || shift == 0);
+        kept.marks.extend(rest.marks.into_iter().map(|(at, marks)| (at + shift as u32, marks)));
+        kept.text.extend(rest.text);
+        kept.length += rest.length;
+        kept.para = survivor.to_owned();
+        let start = kept.start;
+        for paragraph in &mut self.0[index + 1..] {
+            if paragraph.start > start {
+                paragraph.start -= 2;
+            }
+        }
+    }
+
+    fn neighbours(&self, para: &str, direction: MergeDirection) -> Option<(Loc, Loc)> {
+        let index = self.0.iter().position(|paragraph| paragraph.para == para)?;
+        let (first, second) = match direction {
+            MergeDirection::Backward => (self.0.get(index.checked_sub(1)?)?, &self.0[index]),
+            MergeDirection::Forward => (&self.0[index], self.0.get(index + 1)?),
+        };
+        (first.story == second.story && first.start + first.length + 2 == second.start).then(|| (first.loc(0), second.loc(0)))
+    }
+
     fn splice(&mut self, loc: &Loc, delta: i64, removed: u32, inserted: &str) {
         let Some(index) = self.find(loc) else { return };
         let paragraph = &mut self.0[index];
@@ -1235,15 +1572,171 @@ impl Paragraph {
     }
 }
 
+impl Group {
+    fn index(&self, para: &str) -> Option<usize> {
+        self.blocks.iter().position(|block| paragraph_key(block).as_deref() == Some(para))
+    }
+}
+
+fn plain_paragraph(block: &Value) -> bool {
+    let attrs = &block["attrs"];
+    block["kind"] == "paragraph"
+        && (attrs["listMarker"].is_null() || attrs["listIsBullet"] == true)
+        && attrs["pageBreakBefore"] != true
+        && attrs["borders"].is_null()
+        && block["runs"].as_array().is_some_and(|runs| runs.iter().all(|run| run["kind"] == "text"))
+}
+
+fn split_block(block: &Value, pos: i64, second: &str) -> Option<(Value, Value)> {
+    if !plain_paragraph(block) {
+        return None;
+    }
+    let pos = pos as f64;
+    let (mut head, mut tail) = (Vec::new(), Vec::new());
+    for run in block["runs"].as_array()? {
+        let (start, end) = (run["pmStart"].as_f64()?, run["pmEnd"].as_f64()?);
+        let text = run["text"].as_str()?;
+        if text.is_empty() {
+            continue;
+        }
+        if end <= pos {
+            head.push(run.clone());
+            continue;
+        }
+        if start >= pos {
+            let mut run = run.clone();
+            shift_positions(&mut run, 2);
+            tail.push(run);
+            continue;
+        }
+        let cut = (pos - start) as usize;
+        let mut before = run.clone();
+        before["text"] = json!(utf16_splice(text, cut, text.encode_utf16().count() - cut, "")?);
+        before["pmEnd"] = json!(pos);
+        let mut after = run.clone();
+        after["text"] = json!(utf16_splice(text, 0, cut, "")?);
+        after["pmStart"] = json!(pos + 2.0);
+        after["pmEnd"] = json!(end + 2.0);
+        head.push(before);
+        tail.push(after);
+    }
+    let mut first = block.clone();
+    first["runs"] = Value::Array(ordered(head));
+    first["pmEnd"] = json!(pos + 1.0);
+    let mut rest = block.clone();
+    rest["runs"] = Value::Array(ordered(tail));
+    rest["pmStart"] = json!(pos + 1.0);
+    shift_value(&mut rest["pmEnd"], 2);
+    rest["id"] = json!(second);
+    if !rest["paraId"].is_null() {
+        rest["paraId"] = json!(second);
+    }
+    Some((first, rest))
+}
+
+fn merge_blocks(first: &Value, second: &Value, survivor: &str) -> Option<Value> {
+    if !plain_paragraph(first) || !plain_paragraph(second) || first["attrs"] != second["attrs"] {
+        return None;
+    }
+    let text = |run: &Value| run["text"].as_str().is_some_and(|text| !text.is_empty());
+    let mut runs: Vec<Value> = first["runs"].as_array()?.iter().filter(|run| text(run)).cloned().collect();
+    for run in second["runs"].as_array()?.iter().filter(|run| text(run)) {
+        let mut run = run.clone();
+        shift_positions(&mut run, -2);
+        runs.push(run);
+    }
+    let mut joined: Vec<Value> = Vec::with_capacity(runs.len());
+    for run in runs {
+        let same = |last: &Value| {
+            let strip = |run: &Value| {
+                let mut run = run.clone();
+                if let Some(fields) = run.as_object_mut() {
+                    for key in ["text", "pmStart", "pmEnd", "logicalOrder"] {
+                        fields.remove(key);
+                    }
+                }
+                run
+            };
+            strip(last) == strip(&run) && last["pmEnd"] == run["pmStart"]
+        };
+        match joined.last_mut() {
+            Some(last) if same(last) => {
+                last["text"] = json!(format!("{}{}", last["text"].as_str()?, run["text"].as_str()?));
+                last["pmEnd"] = run["pmEnd"].clone();
+            }
+            _ => joined.push(run),
+        }
+    }
+    let mut merged = first.clone();
+    merged["runs"] = Value::Array(ordered(joined));
+    merged["pmEnd"] = json!(second["pmEnd"].as_f64()? - 2.0);
+    merged["id"] = json!(survivor);
+    if !merged["paraId"].is_null() {
+        merged["paraId"] = json!(survivor);
+    }
+    Some(merged)
+}
+
+fn ordered(mut runs: Vec<Value>) -> Vec<Value> {
+    for (index, run) in runs.iter_mut().enumerate() {
+        if !run["logicalOrder"].is_null() {
+            run["logicalOrder"] = json!(index);
+        }
+    }
+    runs
+}
+
+fn in_body(story: &str) -> bool {
+    story == BODY || story.starts_with("body:")
+}
+
+fn extent_height(extent: &BlockExtent) -> Option<f64> {
+    match extent {
+        BlockExtent::Paragraph(extent) => Some(extent.lines.iter().map(|line| line.line_height).sum()),
+        BlockExtent::Table(extent) => Some(extent.total_height),
+        _ => None,
+    }
+}
+
+fn paragraph_key(value: &Value) -> Option<String> {
+    (value["kind"] == "paragraph").then(|| block_key(if value["paraId"].is_null() { &value["id"] } else { &value["paraId"] }))
+}
+
+fn nested_paragraphs(table: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![table];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(fields) => {
+                if let Some(key) = paragraph_key(value) {
+                    found.push(key);
+                }
+                stack.extend(fields.values());
+            }
+            Value::Array(items) => stack.extend(items),
+            _ => {}
+        }
+    }
+    found
+}
+
+fn paragraph_pointer(block: &Value, para: &str) -> Option<String> {
+    if paragraph_key(block).as_deref() == Some(para) {
+        return Some(String::new());
+    }
+    let children: Vec<(String, &Value)> = match block {
+        Value::Object(fields) => fields.iter().map(|(key, value)| (key.replace('~', "~0").replace('/', "~1"), value)).collect(),
+        Value::Array(items) => items.iter().enumerate().map(|(index, value)| (index.to_string(), value)).collect(),
+        _ => return None,
+    };
+    children.into_iter().find_map(|(key, value)| paragraph_pointer(value, para).map(|rest| format!("/{key}{rest}")))
+}
+
 fn block_key(id: &Value) -> String {
     match id {
         Value::String(id) => id.clone(),
         other => other.to_string(),
     }
-}
-
-fn para_id(primitive: &Primitive) -> Option<&str> {
-    attrs(primitive).para_id.as_deref()
 }
 
 pub fn attrs(primitive: &Primitive) -> &docx_layout::display_list::DocAttrs {
@@ -1680,6 +2173,107 @@ mod tests {
 
         type_text(&mut engine, &at(4, 5), "xyz");
         check(&mut engine, "typing on the second page");
+    }
+
+    #[test]
+    fn typing_in_a_table_cell_is_patched_and_matches_a_full_relayout() {
+        let cell = |id: u32, text: &str| format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p w14:paraId="{id:08X}"><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#);
+        let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"].iter().map(|side| format!(r#"<w:{side} w:val="single" w:sz="4" w:space="0" w:color="808080"/>"#)).collect();
+        let table = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>"#,
+            cell(0x2000_0001, "First cell"),
+            cell(0x2000_0002, "Second"),
+            cell(0x2000_0003, "Third"),
+            cell(0x2000_0004, "Fourth")
+        );
+        let paragraph = |id: u32, text: &str, extra: &str| format!(r#"<w:p w14:paraId="{id:08X}">{extra}<w:r><w:t>{text}</w:t></w:r></w:p>"#);
+        let body = [
+            paragraph(0x1000_0001, &sentence(0, 30), ""),
+            table,
+            paragraph(0x1000_0002, &sentence(1, 30), ""),
+            paragraph(0x1000_0003, &sentence(2, 30), "<w:pPr><w:pageBreakBefore/></w:pPr>"),
+        ]
+        .concat();
+        let mut engine = Engine::open(&crate::docx::sample::docx(&body)).unwrap();
+        engine.build_rest().unwrap();
+        let in_cell = |offset: u32| Loc { story: "body:t0:r0c0".to_owned(), para: "20000001".to_owned(), offset };
+        let check = |engine: &mut Engine, label: &str| {
+            assert!(engine.has_pending(), "{label}: the edit took the slow path");
+            let patched = pages(engine);
+            engine.flush().unwrap();
+            assert!(patched == pages(engine), "{label}: the patched pages differ from the full relayout");
+        };
+
+        type_text(&mut engine, &in_cell(5), "xyz");
+        check(&mut engine, "typing inside a cell line");
+
+        engine.delete(&in_cell(0), &in_cell(2)).unwrap();
+        check(&mut engine, "deleting in a cell");
+
+        type_text(&mut engine, &in_cell(4), &" wrapping words".repeat(4));
+        check(&mut engine, "typing that wraps and grows the row");
+        assert_eq!(engine.layout().pages().len(), 2);
+    }
+
+    #[test]
+    fn enter_and_backspace_merges_are_patched_and_match_a_full_relayout() {
+        let texts = [sentence(0, 40), sentence(1, 25), sentence(2, 40), sentence(3, 12)];
+        let mut engine = Engine::open(&docx(&[texts.to_vec()])).unwrap();
+        let check = |engine: &mut Engine, label: &str| {
+            assert!(engine.has_pending(), "{label}: the edit took the slow path");
+            let patched = pages(engine);
+            engine.flush().unwrap();
+            assert!(patched == pages(engine), "{label}: the patched pages differ from the full relayout");
+        };
+        let enter_at = |engine: &mut Engine, at: Loc| {
+            engine.select(at.clone(), at);
+            engine.enter().unwrap();
+        };
+
+        enter_at(&mut engine, at(2, 30));
+        check(&mut engine, "Enter inside a paragraph");
+
+        enter_at(&mut engine, at(3, texts[2].len() as u32));
+        engine.type_text(0, "Fresh line").unwrap();
+        check(&mut engine, "Enter at a paragraph end, then typing");
+
+        enter_at(&mut engine, at(1, 0));
+        check(&mut engine, "Enter at a paragraph start");
+
+        engine.select(at(4, 0), at(4, 0));
+        engine.backspace(false).unwrap();
+        check(&mut engine, "Backspace at a paragraph start");
+
+        enter_at(&mut engine, at(3, 7));
+        let second = caret(&engine);
+        engine.backspace(false).unwrap();
+        check(&mut engine, "Enter, then Backspace");
+        assert_eq!(caret(&engine), at(3, 7));
+        assert!(engine.layout().caret(&second).is_none());
+
+        enter_at(&mut engine, at(2, 30));
+        check(&mut engine, "Enter at a paragraph end");
+        assert_eq!(paragraphs(&mut engine).len(), 7);
+
+        while engine.undo(false).unwrap() {}
+        assert_eq!(paragraphs(&mut engine), texts);
+    }
+
+    #[test]
+    fn enter_on_a_full_page_draws_that_page_as_a_full_relayout_does() {
+        let paragraphs: Vec<String> = (0..20).map(|seed| sentence(seed, 70)).collect();
+        let mut engine = Engine::open(&docx(&[paragraphs])).unwrap();
+        engine.build_rest().unwrap();
+
+        engine.select(at(3, 10), at(3, 10));
+        engine.enter().unwrap();
+        engine.enter().unwrap();
+        engine.enter().unwrap();
+
+        assert!(engine.has_pending(), "the Enter took the slow path");
+        let patched = pages(&engine).remove(0);
+        engine.flush().unwrap();
+        assert!(patched == pages(&engine)[0], "the patched first page differs from the full relayout");
     }
 
     #[test]
