@@ -183,7 +183,7 @@ pub fn paint_bands(page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) -> 
             }
         }
     }
-    let (_, height) = page_size(page);
+    let (width, height) = page_size(page);
     let is_tall = |i: usize| blocks.get(i + 1).map_or(f64::from(height), |next| next.1) - blocks[i].1 >= TALL;
     let is_hash_anchor = |key: &BandKey| {
         let mut hasher = std::hash::DefaultHasher::new();
@@ -205,6 +205,9 @@ pub fn paint_bands(page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) -> 
             Painter { canvas: &mut canvas, glyphs, images, height, top: origin_y }.all(&page.primitives[range]);
             let inked = inked_rows(&canvas)?;
             let on_page = inked.start.max(-origin_y as f32)..inked.end.min(height - origin_y as f32);
+            // zgx repaints only part of a canvas while what it paints within stays put; a typed line can widen the
+            // text, so the band claims the page's width.
+            canvas.fill(Path::rectangle(Rect::new(0., on_page.start, width, on_page.end - on_page.start)), Color(0, 0, 0, 0));
             (!on_page.is_empty()).then_some(Band { key, origin_y, inked: on_page, canvas })
         })
         .collect()
