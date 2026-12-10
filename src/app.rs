@@ -1,6 +1,7 @@
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use betteroffice_xlsx::{
     CalculationOptions, CellInput, CellRef, MutationResult, SheetId, Workbook, XlsxExportOptions, XlsxExportScope,
@@ -9,6 +10,7 @@ use betteroffice_xlsx::{
 use zgx::platform::PlatformService;
 use zgx::compose::NodeHandle;
 use zgx::reactive::Signal;
+use zgx::task::LatestReceiver;
 use zgx::widgets::Ui;
 use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, PromptLevel, PromptOptions, PromptResponse, TaskSpawner, WindowHandle, WindowInfo};
 
@@ -68,9 +70,19 @@ impl Selection {
 }
 
 pub struct Doc {
-    pub wb: Workbook,
+    pub wb: Arc<Workbook>,
     pub copied: Option<Copied>,
     pub views: Views,
+}
+
+impl Doc {
+    /// The workbook to change, once a save that is reading it has let go.
+    pub fn wb_mut(&mut self) -> &mut Workbook {
+        while Arc::strong_count(&self.wb) > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Arc::get_mut(&mut self.wb).expect("no save holds the workbook")
+    }
 }
 
 pub enum Document {
@@ -102,29 +114,31 @@ impl Document {
         }
     }
 
-    fn save(&self) -> Result<Vec<u8>, String> {
+    fn save(&self, path: PathBuf) -> Result<Writing, String> {
+        let depth = self.undo_depth();
         match self {
-            Document::Workbook(doc) => doc.wb.save().map_err(|e| e.to_string()),
+            Document::Workbook(doc) => {
+                let wb = doc.wb.clone();
+                Ok(write_on_worker(path, move || Ok(Written { bytes: wb.save().map_err(|e| e.to_string())?, depth, dropped: Vec::new() })))
+            }
             Document::Markdown(md) if md.borrow().source.read_only => Err("this file isn't valid UTF-8, so Offlet can't save it".into()),
-            Document::Markdown(md) => Ok(md.borrow().bytes()),
-            Document::WordPages(pages) => pages.borrow_mut().save(),
+            Document::Markdown(md) => {
+                let bytes = md.borrow().bytes();
+                Ok(write_on_worker(path, move || Ok(Written { bytes, depth, dropped: Vec::new() })))
+            }
+            Document::WordPages(pages) => Ok(pages.borrow_mut().save(path)),
             Document::Word(_) | Document::Deck(_) | Document::Pdf => Err(format!("Offlet can't save {} files yet", self.format().kind())),
         }
     }
 
-    fn saved(&self, bytes: &[u8]) {
-        if let Document::Markdown(md) = self {
-            md.borrow_mut().saved(bytes);
-        }
-    }
-
-    fn warning(&self) -> Option<String> {
+    fn saved(&self, written: &Written) -> bool {
         match self {
-            Document::WordPages(pages) => {
-                let pages = pages.borrow();
-                (!pages.dropped().is_empty()).then(|| format!("Saved, but Offlet couldn't keep: {}", pages.dropped().join("; ")))
+            Document::Markdown(md) => {
+                md.borrow_mut().saved(&written.bytes);
+                false
             }
-            _ => None,
+            Document::WordPages(pages) => pages.borrow_mut().saved(written.depth),
+            _ => false,
         }
     }
 
@@ -134,6 +148,35 @@ impl Document {
             _ => false,
         }
     }
+}
+
+pub struct Written {
+    pub bytes: Vec<u8>,
+    pub depth: usize,
+    pub dropped: Vec<String>,
+}
+
+pub type Writing = LatestReceiver<Result<Written, String>>;
+
+type AfterSave = Box<dyn FnOnce(&App)>;
+
+pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".offlet-saving");
+    let temp = PathBuf::from(temp);
+    std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        e.to_string()
+    })
+}
+
+fn write_on_worker(path: PathBuf, write: impl FnOnce() -> Result<Written, String> + Send + 'static) -> Writing {
+    let (sender, receiver) = zgx::task::latest();
+    std::thread::spawn(move || {
+        sender.send(write().and_then(|written| write_file(&path, &written.bytes).map(|()| written)));
+    });
+    receiver
 }
 
 struct Opened {
@@ -163,6 +206,8 @@ pub struct App {
     pub revision: Signal<u64>,
     pub file_name: Signal<String>,
     pub dirty: Signal<bool>,
+    pub saving: Signal<bool>,
+    after_save: Rc<RefCell<Vec<AfterSave>>>,
     pub sheet: Signal<u32>,
     pub tabs: Signal<Vec<(u32, String)>>,
     pub selection: Signal<Selection>,
@@ -233,6 +278,8 @@ impl App {
             revision: ui.signal(0),
             file_name: ui.signal(String::new()),
             dirty: ui.signal(false),
+            saving: ui.signal(false),
+            after_save: Rc::default(),
             sheet: ui.signal(0),
             tabs: ui.signal(Vec::new()),
             selection: ui.signal(Selection::default()),
@@ -418,7 +465,7 @@ impl App {
         let active = wb.active_sheet();
         let info = wb.sheet_info_for(active).ok();
         self.tabs.set(info.as_ref().map(|i| visible_sheets(&wb, &i.sheet_names)).unwrap_or_default());
-        self.install(path, Document::Workbook(Box::new(Doc { wb, copied: None, views })));
+        self.install(path, Document::Workbook(Box::new(Doc { wb: Arc::new(wb), copied: None, views })));
         self.sheet.set(active.0);
         self.reset_scroll();
         self.selection.set(Selection::at(0, 0));
@@ -525,7 +572,7 @@ impl App {
         self.entry.pointer.set(None);
         self.return_to_origin();
         let (row, col) = self.selection.get().cell;
-        let outcome = self.workbook_mut().as_mut().map(|d| d.wb.edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
+        let outcome = self.workbook_mut().as_mut().map(|d| d.wb_mut().edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
         self.editing.set(false);
         match outcome {
             Some(Ok(result)) if result.applied => {
@@ -574,7 +621,7 @@ impl App {
 
     pub fn undo(&self, redo: bool) {
         let keep = self.sheet_name();
-        let result = self.workbook_mut().as_mut().map(|d| if redo { d.wb.redo(options()) } else { d.wb.undo(options()) });
+        let result = self.workbook_mut().as_mut().map(|d| if redo { d.wb_mut().redo(options()) } else { d.wb_mut().undo(options()) });
         if let Some(Ok(r)) = result
             && r.applied
         {
@@ -601,7 +648,7 @@ impl App {
 
     pub fn mutate(&self, failure: &str, change: impl FnOnce(&mut Workbook, SheetId) -> betteroffice_xlsx::Result<MutationResult>) -> bool {
         let sheet = self.sheet_id();
-        let result = self.workbook_mut().as_mut().map(|d| change(&mut d.wb, sheet));
+        let result = self.workbook_mut().as_mut().map(|d| change(d.wb_mut(), sheet));
         match result {
             Some(Ok(r)) if r.applied => {
                 self.track_changes(false);
@@ -629,42 +676,39 @@ impl App {
         self.dirty.set(dirty);
     }
 
-    fn mark_saved(&self) {
-        if let Some(file) = self.file.borrow_mut().as_mut() {
-            file.saved_at = Some(file.document.undo_depth());
-        }
-        self.dirty.set(false);
+    fn mark_saved(&self, depth: usize, edits_pending: bool) {
+        let dirty = self.file.borrow_mut().as_mut().is_some_and(|file| {
+            file.saved_at = Some(depth);
+            edits_pending || file.document.undo_depth() != depth
+        });
+        self.dirty.set(dirty);
     }
 
-    fn write(&self, path: &Path) -> Result<(), String> {
-        let bytes = self.document().ok_or("No file is open")?.save()?;
-        let mut temp = path.as_os_str().to_owned();
-        temp.push(".offlet-saving");
-        let temp = PathBuf::from(temp);
-        std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&temp);
-            e.to_string()
-        })?;
-        if let Some(document) = self.document() {
-            document.saved(&bytes);
-        }
-        Ok(())
+    fn when_saved(&self, then: impl FnOnce(&App) + 'static) {
+        self.after_save.borrow_mut().push(Box::new(then));
     }
 
     pub fn save(&self) {
+        self.save_then(|_| {});
+    }
+
+    fn save_then(&self, then: impl FnOnce(&App) + 'static) {
         if self.editing.get() {
             self.commit_edit();
         }
-        let Some(path) = self.file.borrow().as_ref().map(|f| f.path.clone()) else { return };
-        if self.document().is_some_and(|document| document.changed_on_disk(&path)) {
-            self.overwrite_or_reload(path);
+        if self.saving.get() {
+            self.when_saved(move |app| if app.dirty.get() { app.save_then(then) } else { then(app) });
             return;
         }
-        self.save_to(&path);
+        let Some(path) = self.file.borrow().as_ref().map(|f| f.path.clone()) else { return };
+        if self.document().is_some_and(|document| document.changed_on_disk(&path)) {
+            self.overwrite_or_reload(path, then);
+            return;
+        }
+        self.save_to(path, move |app| if !app.dirty.get() { then(app) });
     }
 
-    fn overwrite_or_reload(&self, path: PathBuf) {
+    fn overwrite_or_reload(&self, path: PathBuf, then: impl FnOnce(&App) + 'static) {
         let (app, dialogs) = (self.clone(), self.dialogs.clone());
         self.tasks.spawn(async move {
             let question = PromptOptions::new(
@@ -676,7 +720,7 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
             .buttons(PromptButtons::YesNoCancel)
             .level(PromptLevel::Warning);
             match dialogs.prompt(question).await {
-                Ok(PromptResponse::Yes) => app.save_to(&path),
+                Ok(PromptResponse::Yes) => app.save_to(path, move |app| if !app.dirty.get() { then(app) }),
                 Ok(PromptResponse::No) => {
                     app.dirty.set(false);
                     app.open_unprompted(path);
@@ -686,16 +730,42 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
         });
     }
 
-    fn save_to(&self, path: &Path) {
-        match self.write(path) {
-            Ok(()) => {
-                self.mark_saved();
-                self.notice.set(self.document().and_then(|document| document.warning()));
-            }
+    fn save_to(&self, path: PathBuf, done: impl FnOnce(&App) + 'static) {
+        if self.saving.get() {
+            self.when_saved(move |app| app.save_to(path, done));
+            return;
+        }
+        let mut writing = match self.document().ok_or_else(|| "No file is open".to_owned()).and_then(|document| document.save(path)) {
+            Ok(writing) => writing,
             Err(e) => {
                 self.notice.set(Some(format!("Couldn't save: {e}")));
+                return;
             }
-        }
+        };
+        self.saving.set(true);
+        let generation = self.load_generation.get();
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            let result = writing.recv().await.unwrap_or_else(|| Err("the save stopped before it finished".into()));
+            app.saving.set(false);
+            if app.load_generation.get() == generation {
+                match result {
+                    Ok(written) => {
+                        let edits_pending = app.document().is_some_and(|document| document.saved(&written));
+                        app.mark_saved(written.depth, edits_pending);
+                        app.notice.set((!written.dropped.is_empty()).then(|| format!("Saved, but Offlet couldn't keep: {}", written.dropped.join("; "))));
+                        done(&app);
+                    }
+                    Err(e) => {
+                        app.notice.set(Some(format!("Couldn't save: {e}")));
+                    }
+                }
+            }
+            let waiting = std::mem::take(&mut *app.after_save.borrow_mut());
+            for then in waiting {
+                then(&app);
+            }
+        });
     }
 
     pub fn save_as(&self) {
@@ -713,26 +783,19 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
             if path.extension().is_none() {
                 path.set_extension(format.extension());
             }
-            match app.write(&path) {
-                Ok(()) => {
-                    if let Some(file) = app.file.borrow_mut().as_mut() {
-                        file.path = path.clone();
-                    }
-                    app.file_name.set(file_name(&path));
-                    app.recents.set(recent::remember(&path));
-                    app.mark_saved();
-                    app.notice.set(app.document().and_then(|document| document.warning()));
-                    app.show_title();
+            app.save_to(path.clone(), move |app| {
+                if let Some(file) = app.file.borrow_mut().as_mut() {
+                    file.path = path.clone();
                 }
-                Err(e) => {
-                    app.notice.set(Some(format!("Couldn't save: {e}")));
-                }
-            }
+                app.file_name.set(file_name(&path));
+                app.recents.set(recent::remember(&path));
+                app.show_title();
+            });
         });
     }
 
     pub fn ask_before_close(&self) -> bool {
-        if !self.dirty.get() {
+        if !self.dirty.get() && !self.saving.get() {
             return true;
         }
         self.after_saving_or_discarding(|app| app.window.close());
@@ -740,18 +803,17 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
     }
 
     fn after_saving_or_discarding(&self, then: impl FnOnce(&App) + 'static) {
+        if self.saving.get() {
+            self.when_saved(move |app| if app.dirty.get() { app.after_saving_or_discarding(then) } else { then(app) });
+            return;
+        }
         let (app, dialogs) = (self.clone(), self.dialogs.clone());
         self.tasks.spawn(async move {
             let question = PromptOptions::new("Offlet", format!("Save changes to {}?", app.file_name.get()))
                 .buttons(PromptButtons::YesNoCancel)
                 .level(PromptLevel::Warning);
             match dialogs.prompt(question).await {
-                Ok(PromptResponse::Yes) => {
-                    app.save();
-                    if !app.dirty.get() {
-                        then(&app);
-                    }
-                }
+                Ok(PromptResponse::Yes) => app.save_then(then),
                 Ok(PromptResponse::No) => then(&app),
                 _ => {}
             }
