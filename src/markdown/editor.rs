@@ -359,7 +359,16 @@ impl Note {
             }
             ref kind => kind.clone(),
         };
-        self.apply(vec![Edit::Retype { at, kind, depth }]);
+        let end = at + 1 + self.shown[at + 1..].iter().take_while(|child| child.depth > shown.depth).count();
+        let mut edits = vec![Edit::Retype { at, kind, depth }];
+        edits.extend((at + 1..end).map(|child| {
+            let child_depth = if outdent { self.shown[child].depth - 1 } else { self.shown[child].depth + 1 };
+            Edit::Retype { at: child, kind: self.shown[child].kind.clone(), depth: child_depth }
+        }));
+        if outdent {
+            edits.reverse();
+        }
+        self.apply(edits);
         self.at(at, within)
     }
 
@@ -968,6 +977,33 @@ mod tests {
         let start = note.offset(1, 0);
         note.indent(start, true);
         assert_eq!(note.markdown(), "1. x\n2. y\n3. z\n");
+    }
+
+    #[test]
+    fn tab_and_shift_tab_carry_nested_items_along() {
+        let cases = [
+            ("- a\n- b\n  - c\n    - d\n- e\n", "- a\n  - b\n    - c\n      - d\n- e\n"),
+            ("- a\n- b\n    - c\n        - d\n- e\n", "- a\n    - b\n        - c\n            - d\n- e\n"),
+            ("- [ ] a\n- [ ] b\n  - [x] c\n- [ ] e\n", "- [ ] a\n  - [ ] b\n    - [x] c\n- [ ] e\n"),
+            ("1. a\n2. b\n   1. c\n   2. d\n3. e\n", "1. a\n   1. b\n      1. c\n      2. d\n3. e\n"),
+            ("1. a\n   1. x\n2. b\n   1. c\n", "1. a\n   1. x\n   2. b\n      1. c\n"),
+        ];
+        for (original, indented) in cases {
+            let mut note = Note::new(original.into());
+            let b = note.blocks().iter().position(|shown| shown.text == "b").unwrap();
+            note.indent(note.offset(b, 0), false);
+            assert_eq!(note.markdown(), indented, "Tab in {original:?}");
+            note.indent(note.offset(b, 0), true);
+            assert_eq!(note.markdown(), original, "Shift+Tab in {original:?}");
+            note.undo(false);
+            assert_eq!(note.markdown(), indented);
+            while note.undo(false).is_some() {}
+            assert_eq!(note.markdown(), original);
+        }
+        let mut note = Note::new("1. a\n   1. b\n      1. c\n2. e\n".into());
+        note.indent(note.offset(1, 0), true);
+        assert_eq!(note.markdown(), "1. a\n2. b\n   1. c\n2. e\n");
+        assert_eq!(note.blocks().iter().map(|shown| (shown.depth, shown.ordinal)).collect::<Vec<_>>(), [(0, 1), (0, 2), (1, 1), (0, 3)]);
     }
 
     #[test]
