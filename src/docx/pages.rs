@@ -327,11 +327,31 @@ impl Pages {
         (self.page_at(sy)..self.frames.len()).take_while(|&i| self.frames[i].y < bottom).collect()
     }
 
-    fn hit(&self, x: f32, y: f32) -> Option<Loc> {
+    fn spot(&self, x: f32, y: f32) -> Option<(usize, f64, f64)> {
         let page = self.page_at(y);
         let frame = self.frames.get(page)?;
         let local = |v: f32, size: f32| f64::from(v.clamp(0., size - 0.5));
-        self.layout.hit(page, local(x - frame.x, frame.width), local(y - frame.y, frame.height))
+        Some((page, local(x - frame.x, frame.width), local(y - frame.y, frame.height)))
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Option<Loc> {
+        let (page, x, y) = self.spot(x, y)?;
+        self.layout.hit(page, x, y)
+    }
+
+    fn click(&mut self, x: f32, y: f32, extend: bool) -> bool {
+        let Some(head) = self.hit(x, y) else { return false };
+        self.put(head, extend, false, None);
+        let Some((page, x, y)) = self.spot(x, y).filter(|_| self.done < self.edited_at) else {
+            self.select_now();
+            return true;
+        };
+        let job = self.run(move |engine| {
+            engine.select_at(page, x, y, extend);
+            Ok(())
+        });
+        (self.selected_at, self.edited_at) = (job, job);
+        true
     }
 
     fn caret_rect(&self, caret: &Caret) -> Option<Rect> {
@@ -653,7 +673,7 @@ fn common_prefix(a: &str, b: &str) -> usize {
 }
 
 pub fn reveal_caret(app: &App, pages: &Pages) {
-    reveal(app, pages, app.viewport.get());
+    reveal(&app.scroll, app.zoom.get(), pages, app.viewport.get());
 }
 
 fn keys(
@@ -671,7 +691,6 @@ fn keys(
             return;
         }
         let view = size.with_untracked(|s| *s);
-        let screen = ((view.1 - LINE) / app.zoom.get()).max(LINE);
         let (ctrl, shift, alt) = (modifiers.control, modifiers.shift, modifiers.alt);
         let character = match &key {
             Key::Character(c) => c.to_lowercase(),
@@ -706,7 +725,7 @@ fn keys(
             e.stop_propagation();
             return;
         }
-        let handled = match (&key, character.as_str()) {
+        let edited = match (&key, character.as_str()) {
             (Key::Tab, _) if !ctrl && document.in_list() && document.caret.as_ref().is_some_and(|caret| caret.anchor != caret.head || caret.head.offset == 0) => {
                 document.format(Command::Indent(!shift));
                 true
@@ -759,18 +778,16 @@ fn keys(
                 document.edit(|engine| engine.type_text(0, "\t"));
                 true
             }
-            _ => {
-                let handled = document.navigate(&key, modifiers, screen);
-                if handled && matches!(key, Key::PageUp | Key::PageDown) {
-                    let step = if key == Key::PageUp { -screen } else { screen };
-                    scroll_by(&app, &document, view, 0., step * app.zoom.get());
-                }
-                handled
-            }
+            _ => false,
+        };
+        drop(document);
+        let handled = if edited {
+            reveal(&app.scroll, app.zoom.get(), &pages.borrow(), view);
+            true
+        } else {
+            move_caret(&pages, &app.scroll, app.zoom.get(), &key, modifiers, view)
         };
         if handled {
-            reveal(&app, &document, view);
-            drop(document);
             bump(&moved);
             e.prevent_default();
             e.stop_propagation();
@@ -827,20 +844,32 @@ fn page_view(app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, i
     .h_full()
 }
 
-fn scroll_by(app: &App, pages: &Pages, (w, h): (f32, f32), dx: f32, dy: f32) {
-    let zoom = app.zoom.get();
-    let (x, y) = app.scroll.get();
+fn move_caret(pages: &RefCell<Pages>, scroll: &Signal<(f32, f32)>, zoom: f32, key: &Key, modifiers: Modifiers, view: (f32, f32)) -> bool {
+    let screen = ((view.1 - LINE) / zoom).max(LINE);
+    if !pages.borrow_mut().navigate(key, modifiers, screen) {
+        return false;
+    }
+    let pages = pages.borrow();
+    if matches!(key, Key::PageUp | Key::PageDown) {
+        let step = if *key == Key::PageUp { -screen } else { screen };
+        scroll_by(scroll, zoom, &pages, view, 0., step * zoom);
+    }
+    reveal(scroll, zoom, &pages, view);
+    true
+}
+
+fn scroll_by(scroll: &Signal<(f32, f32)>, zoom: f32, pages: &Pages, (w, h): (f32, f32), dx: f32, dy: f32) {
+    let (x, y) = scroll.get();
     let x = (x + dx / zoom).clamp(0., (pages.width - w / zoom).max(0.));
     let y = (y + dy / zoom).clamp(0., (pages.height - h / zoom).max(0.));
-    if app.scroll.get() != (x, y) {
-        app.scroll.set((x, y));
+    if scroll.get() != (x, y) {
+        scroll.set((x, y));
     }
 }
 
-fn reveal(app: &App, pages: &Pages, (w, h): (f32, f32)) {
+fn reveal(scroll: &Signal<(f32, f32)>, zoom: f32, pages: &Pages, (w, h): (f32, f32)) {
     let Some(rect) = pages.caret.as_ref().and_then(|caret| pages.caret_rect(caret)) else { return };
-    let zoom = app.zoom.get();
-    let (sx, sy) = app.scroll.get();
+    let (sx, sy) = scroll.get();
     let (view_w, view_h) = (w / zoom, h / zoom);
     let pad = LINE / zoom;
     let y = if rect.y < sy + pad {
@@ -859,7 +888,7 @@ fn reveal(app: &App, pages: &Pages, (w, h): (f32, f32)) {
     } else {
         sx
     };
-    scroll_by(app, pages, (w, h), (x - sx) * zoom, (y - sy) * zoom);
+    scroll_by(scroll, zoom, pages, (w, h), (x - sx) * zoom, (y - sy) * zoom);
 }
 
 fn events(
@@ -872,7 +901,7 @@ fn events(
 ) -> impl FnMut(&mut EventContext) + 'static {
     let (app, pages, size, moved, node, proxy) = (app.clone(), pages.clone(), size.clone(), moved.clone(), node.clone(), proxy.clone());
     let bounds = Rc::new(std::cell::Cell::new(Rect::new(0., 0., 0., 0.)));
-    let mut dragging = false;
+    let (mut dragging, mut dragged) = (false, false);
     let to_document = {
         let (app, pages, size, bounds) = (app.clone(), pages.clone(), size.clone(), bounds.clone());
         move |x: f32, y: f32| {
@@ -895,21 +924,18 @@ fn events(
                 e.capture_pointer();
                 let (dx, dy) = to_document(x, y);
                 let extend = e.pointer_modifiers().shift;
-                let mut pages = pages.borrow_mut();
-                if let Some(head) = pages.hit(dx, dy) {
-                    pages.put(head, extend, false, None);
-                    pages.select_now();
-                    drop(pages);
+                let clicked = pages.borrow_mut().click(dx, dy, extend);
+                if clicked {
                     bump(&moved);
                 }
-                dragging = true;
+                (dragging, dragged) = (true, false);
             }
             InputEvent::PointerMove { x, y } if dragging => {
                 let b = bounds.get();
                 let below = (y - b.y - b.height).max(0.);
                 let above = (y - b.y).min(0.);
                 if below > 0. || above < 0. {
-                    scroll_by(&app, &pages.borrow(), view, 0., below + above);
+                    scroll_by(&app.scroll, app.zoom.get(), &pages.borrow(), view, 0., below + above);
                 }
                 let (dx, dy) = to_document(x, y);
                 let mut pages = pages.borrow_mut();
@@ -918,11 +944,12 @@ fn events(
                 {
                     pages.put(head, true, false, None);
                     drop(pages);
+                    dragged = true;
                     bump(&moved);
                 }
             }
             InputEvent::PointerUp { .. } => {
-                if std::mem::take(&mut dragging) {
+                if std::mem::take(&mut dragging) && std::mem::take(&mut dragged) {
                     pages.borrow_mut().select_now();
                 }
                 e.release_pointer();
@@ -932,14 +959,99 @@ fn events(
                 if modifiers.control {
                     app.set_zoom(app.zoom.get() * if delta_y < 0. { 1.1 } else { 1. / 1.1 });
                 } else if modifiers.shift && delta_x == 0. {
-                    scroll_by(&app, &pages.borrow(), view, delta_y, 0.);
+                    scroll_by(&app.scroll, app.zoom.get(), &pages.borrow(), view, delta_y, 0.);
                 } else {
-                    scroll_by(&app, &pages.borrow(), view, delta_x, delta_y);
+                    scroll_by(&app.scroll, app.zoom.get(), &pages.borrow(), view, delta_x, delta_y);
                 }
                 e.prevent_default();
                 e.stop_propagation();
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use docx_edit::Loc;
+    use zgx::input::{Key, Modifiers};
+    use zgx::reactive::Runtime;
+
+    use super::{Pages, move_caret};
+    use crate::docx::host::Host;
+    use crate::docx::sample;
+
+    fn settle(pages: &mut Pages) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while pages.done < pages.edited_at {
+            match pages.host().try_next() {
+                Some(update) => {
+                    pages.absorb(update.unwrap());
+                }
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+            assert!(Instant::now() < deadline, "the engine never answered");
+        }
+    }
+
+    #[test]
+    fn a_click_while_an_edit_is_pending_lands_where_the_edited_layout_puts_it() {
+        let body = r#"<w:p w14:paraId="10000001"><w:r><w:t>Alpha beta gamma delta</w:t></w:r></w:p>"#;
+        let (host, first) = Host::open(sample::docx(body)).unwrap();
+        let mut pages = Pages::new(host, first);
+        let delta = Loc { story: "body".to_owned(), para: "10000001".to_owned(), offset: 19 };
+        let rect = pages.layout.caret(&delta).unwrap();
+        let frame = pages.frames[rect.page_index];
+        let (x, y) = (frame.x + rect.x as f32 + 1., frame.y + (rect.y + rect.height / 2.) as f32);
+
+        pages.edit(|engine| engine.type_text(0, "WWWW"));
+        assert!(pages.click(x, y, false));
+        settle(&mut pages);
+
+        let expected = pages.hit(x, y).unwrap();
+        assert_ne!(expected, delta, "the typing should have moved the clicked word");
+        assert_eq!(pages.caret.as_ref().map(|caret| &caret.head), Some(&expected));
+        let (sender, receiver) = channel();
+        pages.run(move |engine| {
+            sender.send(engine.selection().cloned()).unwrap();
+            Ok(())
+        });
+        assert_eq!(receiver.recv().unwrap(), Some((expected.clone(), expected)));
+    }
+
+    #[test]
+    fn moving_the_caret_past_the_view_scrolls_to_it_while_the_view_reads_the_pages() {
+        let body: String = (0..3)
+            .map(|page| {
+                let break_before = if page > 0 { "<w:pPr><w:pageBreakBefore/></w:pPr>" } else { "" };
+                format!(r#"<w:p w14:paraId="{:08X}">{break_before}<w:r><w:t>Page {page} text</w:t></w:r></w:p>"#, 0x1000_0001 + page)
+            })
+            .collect();
+        let (host, first) = Host::open(sample::docx(&body)).unwrap();
+        let pages = Rc::new(RefCell::new(Pages::new(host, first)));
+        let runtime = Runtime::new();
+        let scroll = runtime.signal((0_f32, 0_f32));
+        let _view = runtime.effect({
+            let (scroll, pages) = (scroll.clone(), pages.clone());
+            move || {
+                scroll.get();
+                pages.borrow().page_count();
+            }
+        });
+        let view = (600., 400.);
+
+        for key in [Key::ArrowDown, Key::PageDown] {
+            let before = scroll.get().1;
+            assert!(move_caret(&pages, &scroll, 1., &key, Modifiers::default(), view));
+            let (top, pages) = (scroll.get().1, pages.borrow());
+            let caret = pages.caret.as_ref().and_then(|caret| pages.caret_rect(caret)).unwrap();
+            assert!(top > before, "{key:?} left the view at {top}");
+            assert!(caret.y >= top && caret.y + caret.height <= top + view.1, "{key:?} put the caret at {caret:?}, out of the view at {top}");
         }
     }
 }
