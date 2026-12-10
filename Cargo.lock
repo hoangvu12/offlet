@@ -6016,7 +6016,7 @@ dependencies = [
 [[package]]
 name = "zgx"
 version = "0.2.1"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "foldhash 0.2.0",
  "icu_collections",
@@ -6041,7 +6041,7 @@ dependencies = [
 [[package]]
 name = "zgx-arboard"
 version = "3.6.3"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "clipboard-win",
  "image",
@@ -6060,7 +6060,7 @@ dependencies = [
 [[package]]
 name = "zgx-cosmic-text"
 version = "0.19.14"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb 0.23.0",
@@ -6084,7 +6084,7 @@ dependencies = [
 [[package]]
 name = "zgx-desktop"
 version = "0.2.1"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -6131,7 +6131,7 @@ dependencies = [
 [[package]]
 name = "zgx-gpu"
 version = "0.2.1"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "ash",
  "block2 0.6.2",
@@ -6171,7 +6171,7 @@ dependencies = [
 [[package]]
 name = "zgx-harfrust"
 version = "0.5.4"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -6183,7 +6183,7 @@ dependencies = [
 [[package]]
 name = "zgx-swash"
 version = "0.2.11"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "skrifa 0.44.0",
  "yazi",
@@ -6193,7 +6193,7 @@ dependencies = [
 [[package]]
 name = "zgx-taffy"
 version = "0.9.2"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "arrayvec",
  "grid",
@@ -6204,7 +6204,7 @@ dependencies = [
 [[package]]
 name = "zgx-text"
 version = "0.2.1"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "fontconfig-parser",
  "rustc-hash 2.1.4",
@@ -6217,7 +6217,7 @@ dependencies = [
 [[package]]
 name = "zgx-zune-jpeg"
 version = "0.5.15"
-source = "git+https://github.com/hoangvu12/zgx?rev=eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0#eeadf0bcfdf5999dc7d43ad5c6ec92ab0a2ad6d0"
+source = "git+https://github.com/hoangvu12/zgx?rev=76d53cd1e46ea0164094b71a0888df418debe9a0#76d53cd1e46ea0164094b71a0888df418debe9a0"
 dependencies = [
  "zune-core",
 ]
