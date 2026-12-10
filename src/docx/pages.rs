@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use super::host::{Host, Update};
 use super::paint::{Glyphs, Images, paint_page};
 use super::toolbar::toolbar;
 use crate::xlsx::find::Mode;
-use crate::app::App;
+use crate::app::{self, App, Landed, Writing, Written};
 use crate::theme;
 
 const MARGIN: f32 = 24.;
@@ -59,7 +60,6 @@ pub struct Pages {
     known: Option<Selection>,
     deferred: Vec<(Key, Modifiers, f32)>,
     saved_job: u64,
-    dropped: Vec<String>,
     copied: Option<(String, Vec<ClipParagraph>)>,
     pending: Option<Marks>,
     styles: StyleList,
@@ -87,7 +87,6 @@ impl Pages {
             known: update.selection.clone(),
             deferred: Vec::new(),
             saved_job: 0,
-            dropped: Vec::new(),
             copied: None,
             pending: None,
             styles: update.styles,
@@ -190,21 +189,25 @@ impl Pages {
         self.edit(move |engine| engine.replace(&query, targets, &with));
     }
 
-    pub fn save(&mut self) -> Result<Vec<u8>, String> {
-        let (sender, receiver) = std::sync::mpsc::channel();
+    pub fn save(&mut self, path: PathBuf) -> Writing {
+        let (sender, receiver) = zgx::task::latest();
         self.saved_job = self.run(move |engine| {
-            let saved = engine.flushed().and_then(|(doc, source)| super::save::save(doc, source));
-            let _ = sender.send(saved.map(|saved| (saved, engine.depth())));
+            let written = engine.flushed().and_then(|(doc, source)| super::save::save(doc, source)).and_then(|saved| {
+                app::write_file(&path, &saved.bytes)?;
+                Ok(Written { bytes: saved.bytes, depth: engine.depth(), dropped: saved.dropped })
+            });
+            sender.send(written);
             Ok(())
         });
-        let (saved, depth) = receiver.recv().map_err(|_| "the Word engine stopped".to_owned())??;
-        self.depth = depth;
-        self.dropped = saved.dropped;
-        Ok(saved.bytes)
+        receiver
     }
 
-    pub fn dropped(&self) -> &[String] {
-        &self.dropped
+    pub fn saved(&mut self, depth: usize) -> Landed {
+        if self.edited_at > self.saved_job {
+            return Landed::EditsPending;
+        }
+        self.depth = depth;
+        Landed::Current
     }
 
     fn run(&mut self, job: impl FnOnce(&mut Engine) -> Result<(), String> + Send + 'static) -> u64 {
@@ -975,14 +978,18 @@ fn events(
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::io::Read;
+    use std::pin::pin;
     use std::sync::mpsc::channel;
+    use std::task::{Context, Poll, Waker};
     use std::time::{Duration, Instant};
 
     use docx_edit::Loc;
     use zgx::input::{Key, Modifiers};
     use zgx::reactive::Runtime;
+    use zgx::task::LatestReceiver;
 
-    use super::{Pages, move_caret};
+    use super::{Landed, Pages, move_caret};
     use crate::docx::host::Host;
     use crate::docx::sample;
 
@@ -1053,5 +1060,45 @@ mod tests {
             assert!(top > before, "{key:?} left the view at {top}");
             assert!(caret.y >= top && caret.y + caret.height <= top + view.1, "{key:?} put the caret at {caret:?}, out of the view at {top}");
         }
+    }
+
+    fn wait<T>(mut receiver: LatestReceiver<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut context = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(value) = pin!(receiver.recv()).poll(&mut context) {
+                return value.unwrap();
+            }
+            assert!(Instant::now() < deadline, "the save never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn alpha(offset: u32) -> Loc {
+        Loc { story: "body".to_owned(), para: "10000001".to_owned(), offset }
+    }
+
+    #[test]
+    fn an_edit_typed_while_a_save_is_in_flight_stays_out_of_the_file_and_unsaved() {
+        let body = r#"<w:p w14:paraId="10000001"><w:r><w:t>Alpha beta</w:t></w:r></w:p>"#;
+        let (host, first) = Host::open(sample::docx(body)).unwrap();
+        let mut pages = Pages::new(host, first);
+        pages.edit(|engine| engine.insert(&alpha(0), "One"));
+        settle(&mut pages);
+        let path = std::env::temp_dir().join(format!("offlet-save-in-flight-{}.docx", std::process::id()));
+
+        let writing = pages.save(path.clone());
+        pages.edit(|engine| engine.insert(&alpha(3), "Two"));
+        let written = wait(writing).unwrap();
+        let landed = pages.saved(written.depth);
+        settle(&mut pages);
+
+        let mut document = String::new();
+        zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap().by_name("word/document.xml").unwrap().read_to_string(&mut document).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(document.contains("OneAlpha beta"), "{document}");
+        assert!(!document.contains("Two"), "{document}");
+        assert_eq!(landed, Landed::EditsPending, "the typed edit was still on its way when the save landed");
+        assert_eq!(pages.depth(), written.depth + 1, "the typed edit is one unsaved step past the file");
     }
 }

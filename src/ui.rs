@@ -82,10 +82,11 @@ fn title_bar(app: &App) -> View {
     };
     let title = {
         let (name, page) = (app.file_name.clone(), app.page.clone());
-        let loading = app.loading_name.clone();
+        let (loading, saving) = (app.loading_name.clone(), app.saving.clone());
         text_signal(move || match page.get() {
             Page::Start => "Offlet".to_string(),
             Page::Loading => loading.get(),
+            Page::Viewer(_) if saving.get() => format!("Saving {}…", name.get()),
             Page::Viewer(_) => name.get(),
         })
         .text_size(13.)
