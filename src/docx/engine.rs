@@ -328,6 +328,15 @@ impl Engine {
         self.selection = Some((anchor, head));
     }
 
+    pub fn select_at(&mut self, page: usize, x: f64, y: f64, extend: bool) {
+        let Some(head) = self.layout.hit(page, x, y) else { return };
+        let anchor = match &self.selection {
+            Some((anchor, _)) if extend => anchor.clone(),
+            _ => head.clone(),
+        };
+        self.select(anchor, head);
+    }
+
     pub fn type_text(&mut self, back: u32, text: &str) -> Result<(), String> {
         let mut at = self.take_selection()?;
         if back > 0 {
