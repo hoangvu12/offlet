@@ -507,10 +507,9 @@ impl Ed {
         let spots: Vec<(Solid, f32, f32)> = {
             let (Ok(md), Ok(look)) = (self.md.try_borrow(), self.look.try_borrow()) else { return };
             let Some(note) = md.note.as_ref() else { return };
-            note.blocks()
+            note.tables_and_images()
                 .iter()
-                .enumerate()
-                .filter(|(_, shown)| matches!(shown.kind, Kind::Table { .. } | Kind::Image { .. }))
+                .map(|&block| (block, &note.blocks()[block]))
                 .filter_map(|(block, shown)| {
                     let line = note.first_line(block);
                     let rect = editor.line_rect(line)?;
@@ -1073,9 +1072,9 @@ impl Ed {
             let look = self.look.borrow();
             let loading = self.loading.borrow();
             let mut seen = HashSet::new();
-            note.blocks()
+            note.tables_and_images()
                 .iter()
-                .filter_map(|shown| if let Kind::Image { src, .. } = &shown.kind { Some(src.clone()) } else { None })
+                .filter_map(|&block| if let Kind::Image { src, .. } = &note.blocks()[block].kind { Some(src.clone()) } else { None })
                 .filter(|src| !look.pictures.contains_key(src) && !loading.contains(src) && seen.insert(src.clone()))
                 .map(|src| {
                     let source = resources::image_source(&src, &self.folder);

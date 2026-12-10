@@ -71,13 +71,14 @@ pub struct Note {
     display: String,
     starts: Vec<usize>,
     lines: Vec<Line>,
+    solids: Vec<usize>,
     pending: Option<(usize, Style)>,
     restyled: Range<usize>,
 }
 
 impl Note {
     pub fn new(source: String) -> Self {
-        let mut note = Note { model: Blocks::new(source), shown: Vec::new(), display: String::new(), starts: Vec::new(), lines: Vec::new(), pending: None, restyled: 0..0 };
+        let mut note = Note { model: Blocks::new(source), shown: Vec::new(), display: String::new(), starts: Vec::new(), lines: Vec::new(), solids: Vec::new(), pending: None, restyled: 0..0 };
         note.rebuild();
         note.restyled = 0..0;
         note
@@ -101,6 +102,10 @@ impl Note {
 
     pub fn blocks(&self) -> &[Shown] {
         &self.shown
+    }
+
+    pub fn tables_and_images(&self) -> &[usize] {
+        &self.solids
     }
 
     pub fn take_restyled(&mut self) -> Range<usize> {
@@ -634,6 +639,7 @@ impl Note {
         if self.shown.is_empty() {
             self.shown.push(Shown { kind: Kind::Paragraph, depth: 0, spans: Vec::new(), text: String::new(), ordinal: 0, tokens: Vec::new() });
         }
+        self.solids = self.shown.iter().enumerate().filter(|(_, shown)| matches!(shown.kind, Kind::Table { .. } | Kind::Image { .. })).map(|(at, _)| at).collect();
         self.reindex();
         let same = old.iter().zip(&self.shown).take_while(|(a, b)| a == b).count();
         let tail = old[same..].iter().rev().zip(self.shown[same..].iter().rev()).take_while(|(a, b)| a == b).count();
