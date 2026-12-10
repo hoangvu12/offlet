@@ -71,7 +71,7 @@ impl Pages {
     pub fn new(host: Host, update: Update) -> Self {
         let mut pages = Self {
             host,
-            layout: update.layout,
+            layout: Layout::default(),
             glyphs: Glyphs::default(),
             images: Images::default(),
             frames: Vec::new(),
@@ -94,6 +94,7 @@ impl Pages {
             match_rects: Vec::new(),
         };
         pages.glyphs.add(update.outlines);
+        pages.layout.apply_returning_changed_pages(update.layout);
         pages.place_pages();
         pages.caret = pages.layout.first().map(|at| Caret { anchor: at.clone(), head: at, upstream: false, goal_x: None });
         pages
@@ -104,7 +105,7 @@ impl Pages {
     }
 
     pub fn absorb(&mut self, update: Update) -> Option<Change> {
-        self.layout = update.layout;
+        self.layout.apply_returning_changed_pages(update.layout);
         self.glyphs.add(update.outlines);
         self.done = update.done;
         let before_save = update.done < self.saved_job;
