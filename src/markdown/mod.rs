@@ -4,6 +4,7 @@ pub mod editor;
 pub mod highlight;
 pub mod look;
 pub mod parse;
+pub mod reparse;
 pub mod resources;
 pub mod view;
 pub mod write;

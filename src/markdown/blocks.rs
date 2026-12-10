@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use super::parse::{self, Block, Kind, Run, Style};
+use super::reparse::{self, Edited};
 use super::write::{self, House, is_item, line_start};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +31,9 @@ pub struct Blocks {
     text: String,
     blocks: Vec<Block>,
     empties: Vec<Empty>,
+    placed: Vec<usize>,
+    edited: Option<Edited>,
+    definitions: bool,
     house: House,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -62,7 +66,8 @@ impl Blocks {
     pub fn new(source: String) -> Self {
         let blocks = parse::parse(&source);
         let house = House::detect(&source, &blocks);
-        Blocks { text: source, blocks, empties: Vec::new(), house, undo: Vec::new(), redo: Vec::new(), revisions: 0 }
+        let definitions = reparse::has_definitions(&source);
+        Blocks { text: source, blocks, empties: Vec::new(), placed: Vec::new(), edited: None, definitions, house, undo: Vec::new(), redo: Vec::new(), revisions: 0 }
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -185,11 +190,11 @@ impl Blocks {
         let Some(step) = (if redo { self.redo.pop() } else { self.undo.pop() }) else { return false };
         if redo {
             for splice in &step.splices {
-                self.text.replace_range(splice.at..splice.at + splice.old.len(), &splice.new);
+                self.replace_text(splice.at..splice.at + splice.old.len(), &splice.new);
             }
         } else {
             for splice in step.splices.iter().rev() {
-                self.text.replace_range(splice.at..splice.at + splice.new.len(), &splice.old);
+                self.replace_text(splice.at..splice.at + splice.new.len(), &splice.old);
             }
         }
         self.empties = step.empties[usize::from(redo)].clone();
@@ -215,7 +220,22 @@ impl Blocks {
     }
 
     fn reparse(&mut self) {
-        let mut parsed = parse::parse(&self.text).into_iter();
+        let mut previous = std::mem::take(&mut self.blocks);
+        let mut index = 0;
+        let mut placed = self.placed.iter().peekable();
+        previous.retain(|_| {
+            let placeholder = placed.next_if_eq(&&index).is_some();
+            index += 1;
+            !placeholder
+        });
+        let parsed = match self.edited.take() {
+            None => previous,
+            Some(edited) => reparse::window(&self.text, previous, edited, self.definitions).unwrap_or_else(|| {
+                self.definitions = reparse::has_definitions(&self.text);
+                parse::parse(&self.text)
+            }),
+        };
+        let mut parsed = parsed.into_iter();
         let mut blocks = Vec::new();
         for empty in &mut self.empties {
             while blocks.len() < empty.at
@@ -229,6 +249,7 @@ impl Blocks {
         }
         blocks.extend(parsed);
         self.blocks = blocks;
+        self.placed = self.empties.iter().map(|empty| empty.at).collect();
     }
 
     fn splice(&mut self, range: Range<usize>, new: &str, log: &mut Log) {
@@ -236,6 +257,12 @@ impl Blocks {
             return;
         }
         log.push(Splice { at: range.start, old: self.text[range.clone()].to_string(), new: new.to_string() });
+        self.replace_text(range, new);
+    }
+
+    fn replace_text(&mut self, range: Range<usize>, new: &str) {
+        let edited = Edited::new(&self.text, range.clone(), new);
+        self.edited = Some(self.edited.take().map_or(edited, |before| before.then(edited)));
         self.text.replace_range(range, new);
     }
 
@@ -346,7 +373,7 @@ impl Blocks {
             return;
         }
         for splice in trial.iter().rev() {
-            self.text.replace_range(splice.at..splice.at + splice.new.len(), &splice.old);
+            self.replace_text(splice.at..splice.at + splice.new.len(), &splice.old);
         }
         self.empties = empties;
         self.reparse();
@@ -504,7 +531,7 @@ impl Blocks {
             return true;
         }
         for splice in trial.iter().rev() {
-            self.text.replace_range(splice.at..splice.at + splice.new.len(), &splice.old);
+            self.replace_text(splice.at..splice.at + splice.new.len(), &splice.old);
         }
         self.reparse();
         false
@@ -1069,4 +1096,106 @@ mod tests {
         assert_ne!(model.revision(), typed);
     }
 
+    const TYPED: [&str; 22] = [
+        "x", " ", "\n", "\n\n", "```", "~~~\n", "- ", "> ", "1. ", "===", "\n---\n", "[ref]: u\n", "[^1]: n\n", "<!--", "-->", "|", "    ", "*", "`", "\\", "# ", "<div>\n",
+    ];
+
+    fn reparse_documents() -> Vec<String> {
+        let without_definitions = generated().into_iter().map(|text| text.replace("[^1]: footnote\n", "").replace("[ref]: https://x.y\n", ""));
+        generated().into_iter().chain(without_definitions).collect()
+    }
+
+    fn written(model: &Blocks) -> Vec<Block> {
+        model.blocks().iter().filter(|block| !(block.source.is_empty() && block.runs.is_empty())).cloned().collect()
+    }
+
+    fn parsed(text: &str) -> Vec<Block> {
+        written(&Blocks::new(text.into()))
+    }
+
+    fn boundaries(text: &str) -> Vec<usize> {
+        text.char_indices().map(|(at, _)| at).chain([text.len()]).collect()
+    }
+
+    #[test]
+    fn an_edit_that_reaches_past_its_block_reparses_what_it_reaches() {
+        for (before, after) in [
+            ("para\n# head\n\nnext\n", "para\nhead\n\nnext\n"),
+            ("[a]: https://x.y\n\nuse [b] here\n", "[a]: https://x.y\n\nuse [a] here\n"),
+            ("1. a\n\n7. b\n", "1. a\n\n7. bc\n"),
+        ] {
+            let mut model = Blocks::new(before.into());
+            model.replace_source(after);
+            assert_eq!(model.blocks(), parsed(after), "{before:?} became {after:?}");
+        }
+    }
+
+    #[test]
+    fn an_edited_file_has_the_blocks_a_full_parse_finds() {
+        for document in reparse_documents() {
+            let at = boundaries(&document);
+            for (n, &start) in at.iter().enumerate().step_by(2) {
+                let typed = TYPED[n / 2 % TYPED.len()];
+                let end = at[(n + 1 + n % 5).min(at.len() - 1)];
+                for after in [format!("{}{typed}{}", &document[..start], &document[start..]), format!("{}{}", &document[..start], &document[end..])] {
+                    let mut model = Blocks::new(document.clone());
+                    model.replace_source(&after);
+                    assert_eq!(model.blocks(), parsed(&after), "{document:?} became {after:?}");
+                }
+            }
+            let mut model = Blocks::new(document.clone());
+            let mut text = document.clone();
+            let mut seed = 7usize;
+            for step in 0..80 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let at = boundaries(&text);
+                let start = at[(seed >> 33) % at.len()];
+                if step % 3 == 2 {
+                    let end = at[((seed >> 33) % at.len() + 1 + step % 4).min(at.len() - 1)];
+                    text.replace_range(start..end, "");
+                } else {
+                    text.insert_str(start, TYPED[(seed >> 40) % TYPED.len()]);
+                }
+                model.replace_source(&text);
+                assert_eq!(model.blocks(), parsed(&text), "step {step} of {document:?}");
+            }
+            while model.undo(false) {
+                assert_eq!(written(&model), parsed(model.to_markdown()));
+            }
+            assert_eq!(model.to_markdown(), document);
+        }
+    }
+
+    #[test]
+    fn block_edits_and_undo_leave_the_blocks_a_full_parse_finds() {
+        for document in reparse_documents() {
+            let mut model = Blocks::new(document.clone());
+            let mut at = 1;
+            let mut steps = 0;
+            while at < model.blocks().len() {
+                let block = model.blocks()[at].clone();
+                let words: String = model.spans(at).iter().map(|span| span.text.as_str()).collect();
+                let edit = match steps % 6 {
+                    _ if !is_inline(&block.kind) => Edit::Insert { at, kind: Kind::Paragraph, depth: 0, spans: Vec::new() },
+                    0 => Edit::Split { at, offset: words.char_indices().nth(words.chars().count() / 2).map_or(0, |(offset, _)| offset) },
+                    1 => text(at, vec![plain(&format!("{words} typed"))]),
+                    2 => retype(at, Kind::Bullet, 0),
+                    3 if is_inline(&model.blocks()[at - 1].kind) => Edit::Merge { at },
+                    4 => insert(at, Kind::Heading(2), 0, "new heading"),
+                    _ => Edit::Remove { at },
+                };
+                model.apply(edit);
+                assert_eq!(written(&model), parsed(model.to_markdown()), "edit {steps} in {document:?}");
+                at += 2;
+                steps += 1;
+            }
+            while model.undo(false) {
+                assert_eq!(written(&model), parsed(model.to_markdown()));
+            }
+            assert_eq!(model.to_markdown(), document);
+            while model.undo(true) {
+                assert_eq!(written(&model), parsed(model.to_markdown()));
+            }
+        }
+    }
 }
