@@ -47,7 +47,7 @@ embed-resource = "3.0.12"
 strip = true
 
 [patch.crates-io]
-zgx = { git = "https://github.com/hoangvu12/zgx", rev = "76d53cd1e46ea0164094b71a0888df418debe9a0" }
-zgx-desktop = { git = "https://github.com/hoangvu12/zgx", rev = "76d53cd1e46ea0164094b71a0888df418debe9a0" }
-zgx-gpu = { git = "https://github.com/hoangvu12/zgx", rev = "76d53cd1e46ea0164094b71a0888df418debe9a0" }
-zgx-text = { git = "https://github.com/hoangvu12/zgx", rev = "76d53cd1e46ea0164094b71a0888df418debe9a0" }
+zgx = { git = "https://github.com/hoangvu12/zgx", rev = "96001f4280a64f77a2a997402d4e13f1051deb7d" }
+zgx-desktop = { git = "https://github.com/hoangvu12/zgx", rev = "96001f4280a64f77a2a997402d4e13f1051deb7d" }
+zgx-gpu = { git = "https://github.com/hoangvu12/zgx", rev = "96001f4280a64f77a2a997402d4e13f1051deb7d" }
+zgx-text = { git = "https://github.com/hoangvu12/zgx", rev = "96001f4280a64f77a2a997402d4e13f1051deb7d" }
