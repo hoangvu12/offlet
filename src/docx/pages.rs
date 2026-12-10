@@ -23,7 +23,7 @@ use super::host::{Host, Update};
 use super::paint::{Glyphs, Images, paint_page};
 use super::toolbar::toolbar;
 use crate::xlsx::find::Mode;
-use crate::app::{self, App, Writing, Written};
+use crate::app::{self, App, Landed, Writing, Written};
 use crate::theme;
 
 const MARGIN: f32 = 24.;
@@ -202,13 +202,12 @@ impl Pages {
         receiver
     }
 
-    /// Takes in a finished save; true while edits sent after it haven't come back yet.
-    pub fn saved(&mut self, depth: usize) -> bool {
-        let edited_since = self.edited_at > self.saved_job;
-        if !edited_since {
-            self.depth = depth;
+    pub fn saved(&mut self, depth: usize) -> Landed {
+        if self.edited_at > self.saved_job {
+            return Landed::EditsPending;
         }
-        edited_since
+        self.depth = depth;
+        Landed::Current
     }
 
     fn run(&mut self, job: impl FnOnce(&mut Engine) -> Result<(), String> + Send + 'static) -> u64 {
@@ -990,7 +989,7 @@ mod tests {
     use zgx::reactive::Runtime;
     use zgx::task::LatestReceiver;
 
-    use super::{Pages, move_caret};
+    use super::{Landed, Pages, move_caret};
     use crate::docx::host::Host;
     use crate::docx::sample;
 
@@ -1091,7 +1090,7 @@ mod tests {
         let writing = pages.save(path.clone());
         pages.edit(|engine| engine.insert(&alpha(3), "Two"));
         let written = wait(writing).unwrap();
-        let edits_pending = pages.saved(written.depth);
+        let landed = pages.saved(written.depth);
         settle(&mut pages);
 
         let mut document = String::new();
@@ -1099,7 +1098,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(document.contains("OneAlpha beta"), "{document}");
         assert!(!document.contains("Two"), "{document}");
-        assert!(edits_pending, "the typed edit was still on its way when the save landed");
-        assert_ne!(pages.depth(), written.depth, "the typed edit counts as unsaved");
+        assert_eq!(landed, Landed::EditsPending, "the typed edit was still on its way when the save landed");
+        assert_eq!(pages.depth(), written.depth + 1, "the typed edit is one unsaved step past the file");
     }
 }

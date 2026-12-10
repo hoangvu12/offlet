@@ -76,8 +76,7 @@ pub struct Doc {
 }
 
 impl Doc {
-    /// The workbook to change, once a save that is reading it has let go.
-    pub fn wb_mut(&mut self) -> &mut Workbook {
+    pub fn wb_mut_after_save(&mut self) -> &mut Workbook {
         while Arc::strong_count(&self.wb) > 1 {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -131,14 +130,14 @@ impl Document {
         }
     }
 
-    fn saved(&self, written: &Written) -> bool {
+    fn saved(&self, written: &Written) -> Landed {
         match self {
             Document::Markdown(md) => {
                 md.borrow_mut().saved(&written.bytes);
-                false
+                Landed::Current
             }
             Document::WordPages(pages) => pages.borrow_mut().saved(written.depth),
-            _ => false,
+            _ => Landed::Current,
         }
     }
 
@@ -148,6 +147,12 @@ impl Document {
             _ => false,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Landed {
+    Current,
+    EditsPending,
 }
 
 pub struct Written {
@@ -572,7 +577,7 @@ impl App {
         self.entry.pointer.set(None);
         self.return_to_origin();
         let (row, col) = self.selection.get().cell;
-        let outcome = self.workbook_mut().as_mut().map(|d| d.wb_mut().edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
+        let outcome = self.workbook_mut().as_mut().map(|d| d.wb_mut_after_save().edit_cell(SheetId(self.sheet.get()), CellRef::new(row, col), &text, options()));
         self.editing.set(false);
         match outcome {
             Some(Ok(result)) if result.applied => {
@@ -621,7 +626,7 @@ impl App {
 
     pub fn undo(&self, redo: bool) {
         let keep = self.sheet_name();
-        let result = self.workbook_mut().as_mut().map(|d| if redo { d.wb_mut().redo(options()) } else { d.wb_mut().undo(options()) });
+        let result = self.workbook_mut().as_mut().map(|d| if redo { d.wb_mut_after_save().redo(options()) } else { d.wb_mut_after_save().undo(options()) });
         if let Some(Ok(r)) = result
             && r.applied
         {
@@ -648,7 +653,7 @@ impl App {
 
     pub fn mutate(&self, failure: &str, change: impl FnOnce(&mut Workbook, SheetId) -> betteroffice_xlsx::Result<MutationResult>) -> bool {
         let sheet = self.sheet_id();
-        let result = self.workbook_mut().as_mut().map(|d| change(d.wb_mut(), sheet));
+        let result = self.workbook_mut().as_mut().map(|d| change(d.wb_mut_after_save(), sheet));
         match result {
             Some(Ok(r)) if r.applied => {
                 self.track_changes(false);
@@ -676,10 +681,10 @@ impl App {
         self.dirty.set(dirty);
     }
 
-    fn mark_saved(&self, depth: usize, edits_pending: bool) {
+    fn mark_saved(&self, depth: usize, landed: Landed) {
         let dirty = self.file.borrow_mut().as_mut().is_some_and(|file| {
             file.saved_at = Some(depth);
-            edits_pending || file.document.undo_depth() != depth
+            landed == Landed::EditsPending || file.document.undo_depth() != depth
         });
         self.dirty.set(dirty);
     }
@@ -751,8 +756,8 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
             if app.load_generation.get() == generation {
                 match result {
                     Ok(written) => {
-                        let edits_pending = app.document().is_some_and(|document| document.saved(&written));
-                        app.mark_saved(written.depth, edits_pending);
+                        let landed = app.document().map_or(Landed::Current, |document| document.saved(&written));
+                        app.mark_saved(written.depth, landed);
                         app.notice.set((!written.dropped.is_empty()).then(|| format!("Saved, but Offlet couldn't keep: {}", written.dropped.join("; "))));
                         done(&app);
                     }
