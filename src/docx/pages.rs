@@ -30,6 +30,7 @@ use crate::theme;
 const MARGIN: f32 = 24.;
 const GAP: f32 = 16.;
 const LINE: f32 = 48.;
+const BLEED: f32 = 8.;
 const BLINK: Duration = Duration::from_millis(530);
 const SELECTION: Color = Color(51, 144, 255, 80);
 const MATCH: Color = Color(255, 200, 0, 90);
@@ -588,28 +589,22 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
 
         let highlight = {
             let (app, pages, size, moved) = (app.clone(), pages.clone(), size.clone(), moved.clone());
-            let view = {
-                let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
-                move || {
-                    let (zoom, scroll, (w, _)) = (app.zoom.get(), app.scroll.get(), size.get());
-                    let (x, y) = pages.borrow().origin(zoom, scroll, w);
-                    CanvasView { x, y, scale: zoom }
-                }
-            };
             canvas(move |_| {
                 moved.get();
                 app.revision.get();
+                let (zoom, scroll, (w, _)) = (app.zoom.get(), app.scroll.get(), size.get());
                 let mut canvas = Canvas::new();
                 let pages = pages.borrow();
+                let (x, y) = pages.origin(zoom, scroll, w);
+                let on_screen = |rect: &Rect| Path::rectangle(Rect::new(x + rect.x * zoom, y + rect.y * zoom, rect.width * zoom, rect.height * zoom));
                 for rect in &pages.match_rects {
-                    canvas.fill(Path::rectangle(*rect), MATCH);
+                    canvas.fill(on_screen(rect), MATCH);
                 }
                 for rect in pages.selection() {
-                    canvas.fill(Path::rectangle(rect), SELECTION);
+                    canvas.fill(on_screen(&rect), SELECTION);
                 }
                 canvas
             })
-            .canvas_view(view)
             .absolute()
             .left(0.)
             .top(0.)
@@ -923,10 +918,17 @@ fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages
     };
     cx.retain(watch);
     let view = {
+        let app = app.clone();
+        move || CanvasView { x: BLEED, y: BLEED, scale: app.zoom.get() }
+    };
+    let place = {
         let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
         move || {
-            let (x, y, _) = page_corner(&app, &pages.borrow(), &size, index);
-            CanvasView { x, y, scale: app.zoom.get() }
+            let pages = pages.borrow();
+            let (x, y, _) = page_corner(&app, &pages, &size, index);
+            let (width, height) = pages.frames.get(index).map_or((0., 0.), |frame| (frame.width, frame.height));
+            let zoom = app.zoom.get();
+            Styles::new().left(x - BLEED).top(y - BLEED).w(width * zoom + 2. * BLEED).h(height * zoom + 2. * BLEED)
         }
     };
     let pages = pages.clone();
@@ -947,10 +949,7 @@ fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages
     })
     .canvas_view(view)
     .absolute()
-    .left(0.)
-    .top(0.)
-    .w_full()
-    .h_full()
+    .reactive_style(place)
 }
 
 fn band_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize, key: BandKey) -> View {
