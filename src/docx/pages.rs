@@ -11,7 +11,7 @@ use zgx::compose::prelude::*;
 use zgx::cursor::Cursor;
 use zgx::input::{EventContext, InputEvent, Key, Modifiers, PointerButton};
 use zgx::reactive::Signal;
-use zgx::scene::{CanvasView, Color, Rect};
+use zgx::scene::{BoxShadow, CanvasView, Color, Rect, Transform};
 use zgx::theme::Themes;
 
 use super::clipboard;
@@ -20,7 +20,7 @@ use super::engine::find::Query;
 use super::engine::formatting::{Command, Formatting, List, Marks, StyleList};
 use super::find::{self, Search};
 use super::host::{Host, Update};
-use super::paint::{Band, BandKey, Glyphs, Images, paint_bands, paint_cover, paint_sheet};
+use super::paint::{Band, BandKey, Glyphs, Images, paint_bands, paper};
 use super::toolbar::toolbar;
 use super::view::pixel_scale;
 use crate::xlsx::find::Mode;
@@ -39,7 +39,6 @@ const CLEAR: Color = Color(0, 0, 0, 0);
 enum Layer {
     Sheet,
     Band(BandKey),
-    Cover,
 }
 
 struct Painted {
@@ -182,7 +181,6 @@ impl Pages {
                     layers.push((index, Layer::Band(band.key.clone())));
                 }
             }
-            layers.push((index, Layer::Cover));
         }
         layers
     }
@@ -567,8 +565,8 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
             let build = {
                 let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
                 move |(index, layer): (usize, Layer), cx: &mut zgx::compose::Context| match layer {
+                    Layer::Sheet => sheet_view(&app, &pages, &size, index),
                     Layer::Band(key) => band_view(cx, &app, &pages, &size, index, key),
-                    layer => page_view(cx, &app, &pages, &size, index, layer == Layer::Sheet),
                 }
             };
             keyed(
@@ -588,28 +586,22 @@ pub fn viewer(app: &App, pages: Rc<RefCell<Pages>>, themes: Rc<Themes>) -> View 
 
         let highlight = {
             let (app, pages, size, moved) = (app.clone(), pages.clone(), size.clone(), moved.clone());
-            let view = {
-                let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
-                move || {
-                    let (zoom, scroll, (w, _)) = (app.zoom.get(), app.scroll.get(), size.get());
-                    let (x, y) = pages.borrow().origin(zoom, scroll, w);
-                    CanvasView { x, y, scale: zoom }
-                }
-            };
             canvas(move |_| {
                 moved.get();
                 app.revision.get();
+                let (zoom, scroll, (w, _)) = (app.zoom.get(), app.scroll.get(), size.get());
                 let mut canvas = Canvas::new();
                 let pages = pages.borrow();
+                let (x, y) = pages.origin(zoom, scroll, w);
+                let on_screen = |rect: &Rect| Path::rectangle(Rect::new(x + rect.x * zoom, y + rect.y * zoom, rect.width * zoom, rect.height * zoom));
                 for rect in &pages.match_rects {
-                    canvas.fill(Path::rectangle(*rect), MATCH);
+                    canvas.fill(on_screen(rect), MATCH);
                 }
                 for rect in pages.selection() {
-                    canvas.fill(Path::rectangle(rect), SELECTION);
+                    canvas.fill(on_screen(&rect), SELECTION);
                 }
                 canvas
             })
-            .canvas_view(view)
             .absolute()
             .left(0.)
             .top(0.)
@@ -912,45 +904,18 @@ fn page_corner(app: &App, pages: &Pages, size: &Signal<(f32, f32)>, index: usize
     (snap(x + frame.x * zoom), snap(y + frame.y * zoom), scale)
 }
 
-fn page_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize, sheet: bool) -> View {
-    let version = cx.state(pages.borrow().version(index));
-    let watch = {
-        let (app, pages, version) = (app.clone(), pages.clone(), version.clone());
-        cx.runtime().effect(move || {
-            app.revision.get();
-            version.set(pages.borrow().version(index));
-        })
-    };
-    cx.retain(watch);
-    let view = {
-        let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
-        move || {
-            let (x, y, _) = page_corner(&app, &pages.borrow(), &size, index);
-            CanvasView { x, y, scale: app.zoom.get() }
-        }
-    };
-    let pages = pages.clone();
-    canvas(move |_| {
-        version.get();
-        let mut canvas = Canvas::new();
-        let mut pages = pages.borrow_mut();
-        let Pages { layout, glyphs, images, frames, .. } = &mut *pages;
-        if let (Some(page), Some(frame)) = (layout.pages().get(index), frames.get(index)) {
-            if sheet {
-                canvas.shadow(Path::rectangle(Rect::new(0., 0., frame.width, frame.height)), Color(0, 0, 0, 48), Point::new(0., 1.), 3., 0.);
-                paint_sheet(&mut canvas, page, glyphs, images);
-            } else {
-                paint_cover(&mut canvas, page, glyphs, images);
-            }
-        }
-        canvas
+fn sheet_view(app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize) -> View {
+    let (app, pages, size) = (app.clone(), pages.clone(), size.clone());
+    div().absolute().reactive_style(move || {
+        app.revision.get();
+        let pages = pages.borrow();
+        let (x, y, _) = page_corner(&app, &pages, &size, index);
+        let (width, height) = pages.frames.get(index).map_or((0., 0.), |frame| (frame.width, frame.height));
+        let zoom = app.zoom.get();
+        let paper = pages.layout.pages().get(index).map_or(rgb(0xFFFFFF), paper);
+        let shadow = BoxShadow { color: Color(0, 0, 0, 48), offset: Transform { x: 0., y: zoom }, blur_radius: 3. * zoom, spread: 0. };
+        Styles::new().left(x).top(y).w(width * zoom).h(height * zoom).bg(paper).shadow(shadow)
     })
-    .canvas_view(view)
-    .absolute()
-    .left(0.)
-    .top(0.)
-    .w_full()
-    .h_full()
 }
 
 fn band_view(cx: &mut zgx::compose::Context, app: &App, pages: &Rc<RefCell<Pages>>, size: &Signal<(f32, f32)>, index: usize, key: BandKey) -> View {
