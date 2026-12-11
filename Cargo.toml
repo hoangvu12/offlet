@@ -1,6 +1,6 @@
 [package]
 name = "offlet"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2024"
 description = "A small, fast native viewer and editor for office files"
 license = "Apache-2.0"
