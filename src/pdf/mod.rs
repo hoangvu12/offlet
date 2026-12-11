@@ -86,6 +86,7 @@ pub struct Viewer {
     pub hit: Signal<Option<(usize, usize)>>,
     pub selection: Signal<Option<(Caret, Caret)>>,
     pub over_text: Signal<bool>,
+    pub pixel_scale: Signal<f32>,
     pub nodes: Rc<RefCell<Nodes>>,
     generation: Rc<Cell<u64>>,
     tasks: TaskSpawner,
@@ -109,6 +110,7 @@ impl Viewer {
             hit: ui.signal(None),
             selection: ui.signal(None),
             over_text: ui.signal(false),
+            pixel_scale: ui.signal(1.),
             nodes: Rc::new(RefCell::new(Nodes::default())),
             generation: Rc::new(Cell::new(0)),
             tasks,
@@ -270,7 +272,8 @@ impl Viewer {
         self.scroll_to(sx, sy);
     }
 
-    pub fn want(&self, pixel_scale: f32) {
+    pub fn want(&self) {
+        let pixel_scale = self.pixel_scale.get();
         let (vw, vh) = self.viewport.get();
         let (_, sy) = self.scroll.get();
         let zoom = self.zoom();

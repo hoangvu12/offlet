@@ -5,7 +5,7 @@ use zgx::canvas::Path;
 use zgx::compose::prelude::*;
 use zgx::cursor::Cursor;
 use zgx::input::{EventPhase, InputEvent, Key, PointerButton};
-use zgx::scene::{Color, Rect};
+use zgx::scene::{BoxShadow, CanvasView, Color, Rect, Transform};
 use zgx::style::ObjectFit;
 use zgx::theme::Themes;
 
@@ -61,47 +61,76 @@ fn runs(boxes: &[[f32; 4]]) -> Vec<[f32; 4]> {
     out
 }
 
-fn paint(canvas: &mut Canvas, viewer: &Viewer, size: (f32, f32), pixel_scale: f32, p: &Palette) {
-    let (w, h) = size;
-    canvas.fill(Path::rectangle(Rect::new(0., 0., w, h)), color(p.backdrop));
-    viewer.want(pixel_scale);
+fn paint_marks(canvas: &mut Canvas, viewer: &Viewer, width: f32, p: &Palette) {
     let zoom = viewer.zoom();
-    let (sx, sy) = viewer.scroll.get();
-    let Some((first, last)) = viewer.with_layout(|l| (l.page_at(sy, zoom), l.page_at(sy + h, zoom))) else { return };
     let hit = viewer.hit.get();
-    for page in first..=last {
-        let Some((frame, (pw, _))) = viewer.with_layout(|l| (l.frame(page, zoom, w), l.size(page))) else { continue };
-        let rect = Rect::new((frame.x - sx).round(), (frame.y - sy).round(), frame.w.round(), frame.h.round());
-        let sheet = Path::rectangle(rect);
-        canvas.shadow(sheet.clone(), Color(0, 0, 0, 48), Point::new(0., 1.), 3., 0.);
-        canvas.fill(sheet, rgb(0xFFFFFF));
-        if let Some(image) = viewer.image(page) {
-            canvas.image(image, rect, ObjectFit::Fill, 0., 1.);
+    for page in 0..viewer.page_count() {
+        let hits = viewer.hits_on(page);
+        let selected = viewer.selected_on(page).filter(|(s, e)| s < e);
+        if hits.is_empty() && selected.is_none() {
+            continue;
         }
-        let k = rect.width / pw;
+        let Some((frame, (pw, _))) = viewer.with_layout(|l| (l.frame(page, zoom, width), l.size(page))) else { continue };
+        let k = frame.w / pw;
         let mut mark = |boxes: &[[f32; 4]], fill: Color| {
             for b in runs(boxes) {
-                canvas.fill(Path::rectangle(Rect::new(rect.x + b[0] * k, rect.y + b[1] * k, b[2] * k, b[3] * k)), fill);
+                canvas.fill(Path::rectangle(Rect::new(frame.x + b[0] * k, frame.y + b[1] * k, b[2] * k, b[3] * k)), fill);
             }
         };
-        let hits = viewer.hits_on(page);
-        let selected = viewer.selected_on(page);
         viewer.page_text(page, |text| {
             for (i, (start, end)) in hits.iter().enumerate() {
                 let current = hit == Some((page, i));
                 mark(&text.boxes[*start..*end], if current { Color(255, 140, 0, 150) } else { Color(255, 212, 0, 110) });
             }
-            if let Some((start, end)) = selected.filter(|(s, e)| s < e) {
+            if let Some((start, end)) = selected {
                 mark(&text.boxes[start..end], tint(p.accent, 80));
             }
         });
     }
-    let (vertical, horizontal) = thumbs(viewer, w, h);
-    for thumb in [vertical, horizontal].into_iter().flatten() {
-        let r = thumb.rect;
-        let bar = Rect::new(r.x + 2., r.y + 2., r.width - 4., r.height - 4.);
-        if let Ok(path) = Path::rounded_rect(bar, 2.) {
-            canvas.fill(path, tint(p.muted, 140));
+}
+
+fn snap(v: f32, pixel_scale: f32) -> f32 {
+    (v * pixel_scale).round() / pixel_scale
+}
+
+fn sheet(viewer: &Viewer, page: usize) -> View {
+    let place = {
+        let viewer = viewer.clone();
+        move || {
+            let (zoom, (sx, sy), (vw, _)) = (viewer.zoom(), viewer.scroll.get(), viewer.viewport.get());
+            let s = viewer.pixel_scale.get();
+            match viewer.with_layout(|l| l.frame(page, zoom, vw)) {
+                Some(f) => Styles::new().left(snap(f.x - sx, s)).top(snap(f.y - sy, s)).w(snap(f.w, s)).h(snap(f.h, s)),
+                None => Styles::new().w(0.).h(0.),
+            }
+        }
+    };
+    let picture = {
+        let viewer = viewer.clone();
+        move || {
+            viewer.revision.get();
+            viewer.image(page)
+        }
+    };
+    div()
+        .absolute()
+        .reactive_style(place)
+        .bg(rgb(0xFFFFFF))
+        .shadow(BoxShadow { color: Color(0, 0, 0, 48), offset: Transform { x: 0., y: 1. }, blur_radius: 3., spread: 0. })
+        .pointer_events(false)
+        .child_when(picture, |image, _| zgx::compose::image("", image).object_fit(ObjectFit::Fill).w_full().h_full())
+}
+
+fn thumb_style(viewer: &Viewer, themes: &Rc<Themes>, vertical: bool) -> impl FnMut() -> Styles + 'static {
+    let (viewer, themes) = (viewer.clone(), themes.clone());
+    move || {
+        let fill = tint(theme::current(&themes).muted, 140);
+        viewer.scroll.get();
+        let (w, h) = viewer.viewport.get();
+        let (v, horizontal) = thumbs(&viewer, w, h);
+        match if vertical { v } else { horizontal } {
+            Some(t) => Styles::new().left(t.rect.x + 2.).top(t.rect.y + 2.).w(t.rect.width - 4.).h(t.rect.height - 4.).bg(fill).visible(),
+            None => Styles::new().w(0.).h(0.).invisible(),
         }
     }
 }
@@ -115,22 +144,36 @@ enum Drag {
 
 pub fn pages(viewer: &Viewer, themes: Rc<Themes>) -> View {
     let bounds: Rc<Cell<Rect>> = Rc::new(Cell::new(Rect::new(0., 0., 0., 0.)));
-    let pixel_scale = Rc::new(Cell::new(1_f32));
 
-    let draw = {
-        let (viewer, pixel_scale) = (viewer.clone(), pixel_scale.clone());
+    let marks = {
+        let (viewer, themes) = (viewer.clone(), themes.clone());
         move |(w, h): (f32, f32)| {
             viewer.revision.get();
             viewer.selection.get();
             viewer.viewport.set((w, h));
-            let (sx, sy) = viewer.scroll.get();
+            let (sx, sy) = viewer.scroll.with_untracked(|s| *s);
             viewer.scroll_to(sx, sy);
             let mut canvas = Canvas::new();
-            paint(&mut canvas, &viewer, (w, h), pixel_scale.get(), &theme::current(&themes));
+            paint_marks(&mut canvas, &viewer, w, &theme::current(&themes));
             canvas
         }
     };
-
+    let marks_view = {
+        let viewer = viewer.clone();
+        move || {
+            let (sx, sy) = viewer.scroll.get();
+            CanvasView { x: -sx, y: -sy, scale: 1. }
+        }
+    };
+    let shown = {
+        let viewer = viewer.clone();
+        move || {
+            viewer.revision.get();
+            viewer.want();
+            let (zoom, (_, sy), (_, h)) = (viewer.zoom(), viewer.scroll.get(), viewer.viewport.get());
+            viewer.with_layout(|l| (l.page_at(sy, zoom)..=l.page_at(sy + h, zoom)).collect()).unwrap_or_default()
+        }
+    };
     let caret_at = {
         let (viewer, bounds) = (viewer.clone(), bounds.clone());
         move |x: f32, y: f32| -> Option<super::Caret> {
@@ -254,21 +297,36 @@ pub fn pages(viewer: &Viewer, themes: Rc<Themes>) -> View {
         }
     };
 
-    let cursor = {
-        let over_text = viewer.over_text.clone();
-        move || Styles::new().cursor(if over_text.get() { Cursor::Text } else { Cursor::Default })
+    let look = {
+        let (over_text, themes) = (viewer.over_text.clone(), themes.clone());
+        move || {
+            Styles::new()
+                .cursor(if over_text.get() { Cursor::Text } else { Cursor::Default })
+                .bg(color(theme::current(&themes).backdrop))
+        }
     };
 
-    canvas(draw)
+    let sheets = {
+        let viewer = viewer.clone();
+        move |page, _: &mut zgx::compose::Context| sheet(&viewer, page)
+    };
+    let bar = |vertical| div().absolute().rounded(2.).pointer_events(false).reactive_style(thumb_style(viewer, &themes, vertical));
+
+    div()
         .w_full()
         .h_full()
+        .overflow_hidden()
+        .child(keyed(shown, sheets).absolute().left(0.).top(0.).w_full().h_full().pointer_events(false))
+        .child(canvas(marks).canvas_view(marks_view).absolute().left(0.).top(0.).w_full().h_full().pointer_events(false))
+        .child(bar(true))
+        .child(bar(false))
         .focusable(true)
-        .reactive_style(cursor)
+        .reactive_style(look)
         .on_mount({
-            let (viewer, pixel_scale) = (viewer.clone(), pixel_scale.clone());
+            let viewer = viewer.clone();
             move |handle| {
                 if let Some(scene) = handle.scene() {
-                    pixel_scale.set(scene.borrow().pixel_scale().max(1.));
+                    viewer.pixel_scale.set(scene.borrow().pixel_scale().max(1.));
                 }
                 viewer.nodes.borrow_mut().pages = Some(handle);
             }
@@ -282,7 +340,7 @@ pub fn pages(viewer: &Viewer, themes: Rc<Themes>) -> View {
                         bounds.set(r);
                     }
                     if let Some(scene) = handle.scene() {
-                        pixel_scale.set(scene.borrow().pixel_scale().max(1.));
+                        viewer.pixel_scale.set(scene.borrow().pixel_scale().max(1.));
                     }
                 }
                 events(e)
