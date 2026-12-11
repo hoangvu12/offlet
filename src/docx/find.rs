@@ -66,14 +66,14 @@ struct Bar {
 impl Bar {
     fn step(&self, forward: bool) {
         self.pages.borrow_mut().step_match(forward);
-        pages::reveal_caret(&self.app, &self.pages.borrow());
+        pages::reveal_caret(&self.app, &self.pages);
         bump(&self.moved);
     }
 
     fn replace(&self, all: bool) {
         let query = self.search.query();
         self.pages.borrow_mut().replace(query, self.search.replacement.get(), all);
-        pages::reveal_caret(&self.app, &self.pages.borrow());
+        pages::reveal_caret(&self.app, &self.pages);
         bump(&self.moved);
     }
 

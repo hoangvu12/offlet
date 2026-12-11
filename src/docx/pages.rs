@@ -763,7 +763,7 @@ fn common_prefix(a: &str, b: &str) -> usize {
     a.char_indices().zip(b.chars()).find(|((_, x), y)| x != y).map_or(a.len().min(b.len()), |((at, _), _)| at)
 }
 
-pub fn reveal_caret(app: &App, pages: &Pages) {
+pub fn reveal_caret(app: &App, pages: &RefCell<Pages>) {
     reveal(&app.scroll, app.zoom.get(), pages, app.viewport.get());
 }
 
@@ -873,7 +873,7 @@ fn keys(
         };
         drop(document);
         let handled = if edited {
-            reveal(&app.scroll, app.zoom.get(), &pages.borrow(), view);
+            reveal(&app.scroll, app.zoom.get(), &pages, view);
             true
         } else {
             move_caret(&pages, &app.scroll, app.zoom.get(), &key, modifiers, view)
@@ -1006,27 +1006,32 @@ fn move_caret(pages: &RefCell<Pages>, scroll: &Signal<(f32, f32)>, zoom: f32, ke
     if !pages.borrow_mut().navigate(key, modifiers, screen) {
         return false;
     }
-    let pages = pages.borrow();
     if matches!(key, Key::PageUp | Key::PageDown) {
         let step = if *key == Key::PageUp { -screen } else { screen };
-        scroll_by(scroll, zoom, &pages, view, 0., step * zoom);
+        scroll_by(scroll, zoom, pages, view, 0., step * zoom);
     }
-    reveal(scroll, zoom, &pages, view);
+    reveal(scroll, zoom, pages, view);
     true
 }
 
-fn scroll_by(scroll: &Signal<(f32, f32)>, zoom: f32, pages: &Pages, (w, h): (f32, f32), dx: f32, dy: f32) {
-    let (x, y) = scroll.get();
-    let x = (x + dx / zoom).clamp(0., (pages.width - w / zoom).max(0.));
-    let y = (y + dy / zoom).clamp(0., (pages.height - h / zoom).max(0.));
-    if scroll.get() != (x, y) {
-        scroll.set((x, y));
-    }
+fn scroll_by(scroll: &Signal<(f32, f32)>, zoom: f32, pages: &RefCell<Pages>, view: (f32, f32), dx: f32, dy: f32) {
+    let target = scrolled(&pages.borrow(), zoom, view, scroll.get(), dx, dy);
+    scroll.set(target);
 }
 
-fn reveal(scroll: &Signal<(f32, f32)>, zoom: f32, pages: &Pages, (w, h): (f32, f32)) {
-    let Some(rect) = pages.caret.as_ref().and_then(|caret| pages.caret_rect(caret)) else { return };
-    let (sx, sy) = scroll.get();
+fn scrolled(pages: &Pages, zoom: f32, (w, h): (f32, f32), (x, y): (f32, f32), dx: f32, dy: f32) -> (f32, f32) {
+    let x = (x + dx / zoom).clamp(0., (pages.width - w / zoom).max(0.));
+    let y = (y + dy / zoom).clamp(0., (pages.height - h / zoom).max(0.));
+    (x, y)
+}
+
+fn reveal(scroll: &Signal<(f32, f32)>, zoom: f32, pages: &RefCell<Pages>, view: (f32, f32)) {
+    let target = revealed(&pages.borrow(), zoom, view, scroll.get());
+    scroll.set(target);
+}
+
+fn revealed(pages: &Pages, zoom: f32, (w, h): (f32, f32), (sx, sy): (f32, f32)) -> (f32, f32) {
+    let Some(rect) = pages.caret.as_ref().and_then(|caret| pages.caret_rect(caret)) else { return (sx, sy) };
     let (view_w, view_h) = (w / zoom, h / zoom);
     let pad = LINE / zoom;
     let y = if rect.y < sy + pad {
@@ -1045,7 +1050,7 @@ fn reveal(scroll: &Signal<(f32, f32)>, zoom: f32, pages: &Pages, (w, h): (f32, f
     } else {
         sx
     };
-    scroll_by(scroll, zoom, pages, (w, h), (x - sx) * zoom, (y - sy) * zoom);
+    scrolled(pages, zoom, (w, h), (sx, sy), (x - sx) * zoom, (y - sy) * zoom)
 }
 
 fn events(
@@ -1092,7 +1097,7 @@ fn events(
                 let below = (y - b.y - b.height).max(0.);
                 let above = (y - b.y).min(0.);
                 if below > 0. || above < 0. {
-                    scroll_by(&app.scroll, app.zoom.get(), &pages.borrow(), view, 0., below + above);
+                    scroll_by(&app.scroll, app.zoom.get(), &pages, view, 0., below + above);
                 }
                 let (dx, dy) = to_document(x, y);
                 let mut pages = pages.borrow_mut();
@@ -1116,9 +1121,9 @@ fn events(
                 if modifiers.control {
                     app.set_zoom(app.zoom.get() * if delta_y < 0. { 1.1 } else { 1. / 1.1 });
                 } else if modifiers.shift && delta_x == 0. {
-                    scroll_by(&app.scroll, app.zoom.get(), &pages.borrow(), view, delta_y, 0.);
+                    scroll_by(&app.scroll, app.zoom.get(), &pages, view, delta_y, 0.);
                 } else {
-                    scroll_by(&app.scroll, app.zoom.get(), &pages.borrow(), view, delta_x, delta_y);
+                    scroll_by(&app.scroll, app.zoom.get(), &pages, view, delta_x, delta_y);
                 }
                 e.prevent_default();
                 e.stop_propagation();
@@ -1140,12 +1145,12 @@ mod tests {
 
     use docx_edit::Loc;
     use zgx::input::{Key, Modifiers};
-    use zgx::reactive::Runtime;
+    use zgx::reactive::{Effect, Runtime, Signal};
     use zgx::task::LatestReceiver;
 
     use zgx::canvas::Canvas;
 
-    use super::{BandKey, Landed, Pages, move_caret};
+    use super::{BandKey, Landed, Pages, move_caret, reveal};
     use crate::docx::host::Host;
     use crate::docx::sample;
 
@@ -1234,14 +1239,8 @@ mod tests {
         let pages = Rc::new(RefCell::new(Pages::new(host, first)));
         let runtime = Runtime::new();
         let scroll = runtime.signal((0_f32, 0_f32));
-        let _view = runtime.effect({
-            let (scroll, pages) = (scroll.clone(), pages.clone());
-            move || {
-                scroll.get();
-                pages.borrow().page_count();
-            }
-        });
         let view = (600., 400.);
+        let _sheets = mount_sheets(&runtime, &scroll, &pages, view);
 
         for key in [Key::ArrowDown, Key::PageDown] {
             let before = scroll.get().1;
@@ -1251,6 +1250,36 @@ mod tests {
             assert!(top > before, "{key:?} left the view at {top}");
             assert!(caret.y >= top && caret.y + caret.height <= top + view.1, "{key:?} put the caret at {caret:?}, out of the view at {top}");
         }
+    }
+
+    fn mount_sheets(runtime: &Runtime, scroll: &Signal<(f32, f32)>, pages: &Rc<RefCell<Pages>>, view: (f32, f32)) -> Effect {
+        let (scroll, pages) = (scroll.clone(), pages.clone());
+        runtime.effect(move || {
+            let scroll = scroll.get();
+            pages.borrow_mut().layers(1., scroll, view.1);
+        })
+    }
+
+    #[test]
+    fn typing_past_the_bottom_of_the_view_scrolls_to_the_caret_while_the_sheets_are_mounted() {
+        let body = r#"<w:p w14:paraId="10000001"><w:r><w:t>Alpha</w:t></w:r></w:p>"#;
+        let (host, first) = Host::open(sample::docx(body)).unwrap();
+        let pages = Rc::new(RefCell::new(Pages::new(host, first)));
+        let runtime = Runtime::new();
+        let scroll = runtime.signal((0_f32, 0_f32));
+        let view = (600., 300.);
+        let _sheets = mount_sheets(&runtime, &scroll, &pages, view);
+
+        for _ in 0..20 {
+            pages.borrow_mut().edit(|engine| engine.enter());
+            settle(&mut pages.borrow_mut());
+            reveal(&scroll, 1., &pages, view);
+        }
+
+        let (top, pages) = (scroll.get().1, pages.borrow());
+        let caret = pages.caret.as_ref().and_then(|caret| pages.caret_rect(caret)).unwrap();
+        assert!(top > 0., "the view never scrolled; the caret is at {caret:?}");
+        assert!(caret.y >= top && caret.y + caret.height <= top + view.1, "the caret is at {caret:?}, out of the view at {top}");
     }
 
     fn wait<T>(mut receiver: LatestReceiver<T>) -> T {
