@@ -12,7 +12,7 @@ use zgx::compose::NodeHandle;
 use zgx::image::ImageData;
 use zgx::reactive::Signal;
 use zgx::task::LatestReceiver;
-use zgx::widgets::Ui;
+use zgx::reactive::Runtime;
 use zgx_desktop::TaskSpawner;
 
 use crate::app::Problem;
@@ -97,20 +97,20 @@ fn ordered(selection: (Caret, Caret)) -> (Caret, Caret) {
 }
 
 impl Viewer {
-    pub fn new(ui: &Ui, tasks: TaskSpawner) -> Self {
+    pub fn new(runtime: &Runtime, tasks: TaskSpawner) -> Self {
         Self {
             doc: Rc::new(RefCell::new(None)),
-            revision: ui.signal(0),
-            scroll: ui.signal((0., 0.)),
-            zoom: ui.signal(1.),
-            fit: ui.signal(Fit::Auto),
-            viewport: ui.signal((0., 0.)),
-            finding: ui.signal(false),
-            query: ui.signal(String::new()),
-            hit: ui.signal(None),
-            selection: ui.signal(None),
-            over_text: ui.signal(false),
-            pixel_scale: ui.signal(1.),
+            revision: runtime.signal(0),
+            scroll: runtime.signal((0., 0.)),
+            zoom: runtime.signal(1.),
+            fit: runtime.signal(Fit::Auto),
+            viewport: runtime.signal((0., 0.)),
+            finding: runtime.signal(false),
+            query: runtime.signal(String::new()),
+            hit: runtime.signal(None),
+            selection: runtime.signal(None),
+            over_text: runtime.signal(false),
+            pixel_scale: runtime.signal(1.),
             nodes: Rc::new(RefCell::new(Nodes::default())),
             generation: Rc::new(Cell::new(0)),
             tasks,

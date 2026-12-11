@@ -5,7 +5,7 @@ use zgx::compose::NodeHandle;
 use zgx::compose::prelude::*;
 use zgx::input::{EventPhase, InputEvent, Key, Modifiers};
 use zgx::reactive::Signal;
-use zgx::widgets::Ui;
+use zgx::reactive::Runtime;
 
 use super::format::bounded;
 use super::formula;
@@ -41,16 +41,16 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn new(ui: &Ui) -> Self {
+    pub fn new(runtime: &Runtime) -> Self {
         Self {
-            mode: ui.signal(Mode::Edit),
-            end: ui.signal(false),
-            origin: ui.signal((0, Selection::default())),
-            pointer: ui.signal(None),
-            field: ui.signal(Field::Cell),
-            caret: ui.signal(0),
-            pick: ui.signal(0),
-            dismissed: ui.signal(None),
+            mode: runtime.signal(Mode::Edit),
+            end: runtime.signal(false),
+            origin: runtime.signal((0, Selection::default())),
+            pointer: runtime.signal(None),
+            field: runtime.signal(Field::Cell),
+            caret: runtime.signal(0),
+            pick: runtime.signal(0),
+            dismissed: runtime.signal(None),
         }
     }
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use zgx::compose::prelude::*;
 use zgx::svg::SvgData;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
     FolderOpen,
     Save,

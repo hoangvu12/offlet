@@ -9,7 +9,7 @@ use zgx::compose::NodeHandle;
 use zgx::compose::prelude::*;
 use zgx::input::{EventPhase, InputEvent, Key};
 use zgx::reactive::Signal;
-use zgx::widgets::Ui;
+use zgx::reactive::Runtime;
 
 use super::geometry::COLUMN_HEADER_HEIGHT;
 use crate::app::App;
@@ -42,16 +42,16 @@ pub struct Find {
 }
 
 impl Find {
-    pub fn new(ui: &Ui) -> Self {
+    pub fn new(runtime: &Runtime) -> Self {
         Self {
-            mode: ui.signal(None),
-            query: ui.signal(String::new()),
-            replacement: ui.signal(String::new()),
-            match_case: ui.signal(false),
-            whole_cell: ui.signal(false),
-            all_sheets: ui.signal(false),
-            hits: ui.signal((Vec::new(), false)),
-            status: ui.signal(None),
+            mode: runtime.signal(None),
+            query: runtime.signal(String::new()),
+            replacement: runtime.signal(String::new()),
+            match_case: runtime.signal(false),
+            whole_cell: runtime.signal(false),
+            all_sheets: runtime.signal(false),
+            hits: runtime.signal((Vec::new(), false)),
+            status: runtime.signal(None),
             input: Rc::default(),
         }
     }
