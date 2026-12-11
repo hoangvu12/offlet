@@ -28,6 +28,7 @@ const BODY: &str = "body";
 const POSITION_KEYS: [&str; 4] = ["pmStart", "pmEnd", "docStart", "docEnd"];
 const OBJECT: u16 = 0xFFFC;
 const FIRST_PAGES: usize = 3;
+const CHUNK: usize = 2;
 
 pub struct Engine {
     engine: EngineSession,
@@ -232,27 +233,60 @@ impl Engine {
     }
 
     pub fn build_rest(&mut self) -> Result<bool, String> {
-        let unbuilt: Vec<usize> = (0..self.layout.list.pages.len())
-            .filter(|&page| self.layout.list.pages[page].unbuilt)
-            .collect();
+        self.build_pages(usize::MAX)
+    }
+
+    pub fn has_unbuilt(&self) -> bool {
+        self.engine.with_display_list(|list| list.pages.iter().any(|page| page.unbuilt)).unwrap_or(false)
+    }
+
+    fn build_pages(&mut self, limit: usize) -> Result<bool, String> {
+        let unbuilt: Vec<usize> = self
+            .engine
+            .with_display_list(|list| list.pages.iter().enumerate().filter(|(_, page)| page.unbuilt).map(|(index, _)| index).take(limit).collect())
+            .unwrap_or_default();
         if unbuilt.is_empty() {
             return Ok(false);
         }
         let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
         self.engine.build_display_pages_frame(&unbuilt, epoch)?;
         self.engine.set_display_window(None);
-        let list = self
+        let built = self
             .engine
-            .with_display_list(Clone::clone)
+            .with_display_list(|list| unbuilt.iter().map(|&index| list.pages[index].clone()).collect::<Vec<_>>())
             .ok_or("the display list is not built")?;
-        self.replace_list(list);
+        for (index, page) in unbuilt.into_iter().zip(built) {
+            self.layout.list.pages[index] = page;
+            self.unsent.pages.insert(index);
+        }
         Ok(true)
     }
 
-    fn replace_list(&mut self, list: DisplayList) {
+    fn replace_list(&mut self, mut list: DisplayList) {
+        let mut kept = BTreeSet::new();
+        for (index, (page, shown)) in list.pages.iter_mut().zip(&mut self.layout.list.pages).enumerate() {
+            if page.unbuilt && !shown.unbuilt {
+                std::mem::swap(page, shown);
+                kept.insert(index);
+            }
+        }
         let before = std::mem::replace(&mut self.layout.list, list);
-        let changed = self.layout.list.pages.iter().enumerate().filter(|(index, page)| before.pages.get(*index) != Some(page));
+        let changed = self.layout.list.pages.iter().enumerate().filter(|(index, page)| !kept.contains(index) && before.pages.get(*index) != Some(page));
         self.unsent.pages.extend(changed.map(|(index, _)| index));
+    }
+
+    pub fn settle(&mut self) -> Result<(), String> {
+        self.commit()?;
+        if !self.stale {
+            return self.build_pages(CHUNK).map(drop);
+        }
+        let page = self.selection.as_ref().and_then(|(_, head)| self.layout.caret(head)).map_or(0, |caret| caret.page_index);
+        self.engine.set_display_window(Some(page.saturating_sub(1)..page + 2));
+        self.engine.set_windowed_incremental_builds(true);
+        let laid = self.relayout();
+        self.engine.set_windowed_incremental_builds(false);
+        self.engine.set_display_window(None);
+        laid
     }
 
     pub fn prepare(&mut self) {
@@ -2433,6 +2467,41 @@ mod tests {
         engine.format(Command::Bold).unwrap();
         engine.format(Command::Size(20.)).unwrap();
         check(&mut engine, "bold and a larger size on a selected word");
+    }
+
+    #[test]
+    fn a_key_between_pause_steps_is_kept_and_the_pages_end_as_a_full_relayout() {
+        let texts: Vec<Vec<String>> = (0..8).map(|page| (0..4).map(|line| sentence(page * 4 + line, 60)).collect()).collect();
+        let edit = |engine: &mut Engine, between: &mut dyn FnMut(&mut Engine)| {
+            engine.build_rest().unwrap();
+            engine.select(at(2, 10), at(2, 10));
+            engine.enter().unwrap();
+            between(engine);
+            let (_, head) = engine.selection().unwrap().clone();
+            engine.insert(&head, "Q").unwrap();
+        };
+        let mut full = Engine::open(&docx(&texts)).unwrap();
+        edit(&mut full, &mut |_| {});
+        full.flush().unwrap();
+        full.build_rest().unwrap();
+
+        let mut engine = Engine::open(&docx(&texts)).unwrap();
+        edit(&mut engine, &mut |engine| {
+            engine.settle().unwrap();
+            assert!(engine.has_unbuilt(), "the pause built every page in one step");
+            assert!(pages(engine).iter().all(|page| !page.unbuilt), "a page went blank while the pause builds it");
+        });
+        assert!(engine.has_pending(), "the key took the slow path");
+        while engine.has_pending() || engine.has_unbuilt() {
+            engine.settle().unwrap();
+        }
+
+        let shown: String = pages(&engine).iter().flat_map(|page| &page.primitives).filter_map(|primitive| match primitive {
+            Primitive::GlyphRun(run) => Some(run.text.as_str()),
+            _ => None,
+        }).collect();
+        assert!(shown.contains('Q'), "the key is not on the pages");
+        assert!(pages(&engine) == pages(&full), "the settled pages differ from a full relayout");
     }
 
     #[test]
