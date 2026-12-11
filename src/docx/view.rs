@@ -153,7 +153,7 @@ fn absorb_pages(app: &App) {
                 let change = pages.borrow_mut().absorb(update);
                 let replayed = pages.borrow_mut().replay();
                 if change.is_some() || replayed {
-                    pages::reveal_caret(app, &pages.borrow());
+                    pages::reveal_caret(app, &pages);
                 }
                 if let Some(change) = change {
                     app.edited(change == Change::Stepped);
