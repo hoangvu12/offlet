@@ -690,7 +690,7 @@ fn pane(workspace: &Workspace, app: &App, themes: Rc<Themes>) -> View {
         .child(div().grow().min_h(0.).w_full().child(switch(page, move |page, _| match page {
             Page::Start => start(&body_app),
             Page::Loading => loading(&body_app),
-            Page::Viewer(Format::Xlsx) => viewer(&body_app, themes.clone()),
+            Page::Viewer(Format::Xlsx | Format::Csv) => viewer(&body_app, themes.clone()),
             Page::Viewer(Format::Pptx) => crate::pptx::view::viewer(&body_app, themes.clone()),
             Page::Viewer(Format::Pdf) => pdf::view::viewer(&body_app.pdf, themes.clone()),
             Page::Viewer(Format::Docx) => docx::view::viewer(&body_app, themes.clone()),

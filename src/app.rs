@@ -23,6 +23,7 @@ use crate::recent::{self, Recent};
 use crate::tabs::{Tab, Workspace};
 use crate::update;
 use crate::xlsx::clipboard::Copied;
+use crate::xlsx::csv::{self, CsvFile};
 use crate::xlsx::entry::{self, Entry};
 use crate::xlsx::find::Find;
 use crate::xlsx::panes::{Views, views};
@@ -74,6 +75,7 @@ pub struct Doc {
     pub wb: Arc<Workbook>,
     pub copied: Option<Copied>,
     pub views: Views,
+    pub csv: Option<CsvFile>,
 }
 
 impl Doc {
@@ -97,6 +99,7 @@ pub enum Document {
 impl Document {
     fn format(&self) -> Format {
         match self {
+            Document::Workbook(doc) if doc.csv.is_some() => Format::Csv,
             Document::Workbook(_) => Format::Xlsx,
             Document::Word(_) | Document::WordPages(_) => Format::Docx,
             Document::Deck(_) => Format::Pptx,
@@ -117,6 +120,14 @@ impl Document {
     fn save(&self, path: PathBuf) -> Result<Writing, String> {
         let depth = self.undo_depth();
         match self {
+            Document::Workbook(doc) if let Some(file) = &doc.csv => {
+                let (wb, dialect, warned) = (doc.wb.clone(), file.dialect, file.warned.get());
+                Ok(write_on_worker(path, move || {
+                    let saved = csv::write(wb.model(), dialect)?;
+                    let dropped = if warned || saved.lost.is_empty() { Vec::new() } else { vec![format!("{}, because a CSV file holds only the values of one sheet", saved.lost.join(", "))] };
+                    Ok(Written { bytes: saved.bytes, depth, dropped })
+                }))
+            }
             Document::Workbook(doc) => {
                 let wb = doc.wb.clone();
                 Ok(write_on_worker(path, move || Ok(Written { bytes: wb.save().map_err(|e| e.to_string())?, depth, dropped: Vec::new() })))
@@ -138,6 +149,10 @@ impl Document {
                 Landed::Current
             }
             Document::WordPages(pages) => pages.borrow_mut().saved(written.depth),
+            Document::Workbook(doc) if let Some(file) = &doc.csv => {
+                file.warned.set(file.warned.get() || !written.dropped.is_empty());
+                Landed::Current
+            }
             _ => Landed::Current,
         }
     }
@@ -253,7 +268,7 @@ pub fn file_name(path: &Path) -> String {
 }
 
 fn unsupported(name: &str, path: &Path) -> Problem {
-    let opens = "Offlet opens .xlsx, .docx, .pptx, .pdf and .md files.";
+    let opens = "Offlet opens .xlsx, .csv, .docx, .pptx, .pdf and .md files.";
     let body = match Format::older_kind_of(path) {
         Some(format) => format!("{opens} Save it as .{} in the app that made it, then open it here.", format.extension()),
         None => opens.into(),
@@ -261,9 +276,15 @@ fn unsupported(name: &str, path: &Path) -> Problem {
     Problem { title: format!("{name} isn't a file Offlet can open"), body, locked: false }
 }
 
-fn read_workbook(bytes: &[u8], name: &str) -> Result<(Workbook, Views), Problem> {
+fn read_workbook(bytes: &[u8], name: &str) -> Result<(Workbook, Views, Option<CsvFile>), Problem> {
     let wb = Workbook::open_recalculated(bytes, options()).map_err(|e| open_problem(name, &e))?;
-    Ok((wb, views(bytes)))
+    Ok((wb, views(bytes), None))
+}
+
+fn read_csv(bytes: &[u8], name: &str) -> Result<(Workbook, Views, Option<CsvFile>), Problem> {
+    let tab_by_default = name.to_ascii_lowercase().ends_with(".tsv");
+    let (wb, dialect) = csv::read(bytes, tab_by_default).map_err(|body| Problem { title: format!("{name} couldn't be opened"), body, locked: false })?;
+    Ok((wb, Views::new(), Some(CsvFile { dialect, warned: Default::default() })))
 }
 
 fn open_problem(name: &str, error: &betteroffice_xlsx::Error) -> Problem {
@@ -421,6 +442,7 @@ impl App {
         let name = file_name(&path);
         match Format::of(&path) {
             Some(Format::Xlsx) => self.load(path, read_workbook, App::show),
+            Some(Format::Csv) => self.load(path, read_csv, App::show),
             Some(Format::Pptx) => self.load(path, read_deck, App::show_deck),
             Some(Format::Pdf) => self.load(path, pdf::read, App::show_pdf),
             Some(Format::Docx) => self.load(path, docx::view::read, docx::view::show),
@@ -477,11 +499,11 @@ impl App {
         self.page.set(self.back.get());
     }
 
-    fn show(&self, (wb, views): (Workbook, Views), path: PathBuf) {
+    fn show(&self, (wb, views, csv): (Workbook, Views, Option<CsvFile>), path: PathBuf) {
         let active = wb.active_sheet();
         let info = wb.sheet_info_for(active).ok();
         self.tabs.set(info.as_ref().map(|i| visible_sheets(&wb, &i.sheet_names)).unwrap_or_default());
-        self.install(path, Document::Workbook(Box::new(Doc { wb: Arc::new(wb), copied: None, views })));
+        self.install(path, Document::Workbook(Box::new(Doc { wb: Arc::new(wb), copied: None, views, csv })));
         self.sheet.set(active.0);
         self.reset_scroll();
         self.selection.set(Selection::at(0, 0));

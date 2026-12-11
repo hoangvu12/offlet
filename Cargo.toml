@@ -15,6 +15,7 @@ betteroffice-xlsx-render = "0.6.0"
 clipboard-win = { version = "5", features = ["std"] }
 xlsx-model = { package = "betteroffice-xlsx-model", version = "0.6.0" }
 xlsx-calc = { package = "betteroffice-xlsx-calc", version = "0.6.0" }
+xlsx-parse = { package = "betteroffice-xlsx-parse", version = "0.6.0" }
 winreg = "0.56.0"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authentication_Identity", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 betteroffice-pptx = { version = "0.6.0", default-features = false, features = ["fonts", "fonts-latin"] }
@@ -36,6 +37,8 @@ yrs = "0.27"
 unicode-segmentation = "1.13"
 ooxml-text = { package = "betteroffice-ooxml-text", version = "=0.6.0" }
 base64 = "0.22"
+csv = "1.3"
+encoding_rs = "0.8"
 
 [dev-dependencies]
 tiny-skia = "0.12"
