@@ -140,32 +140,8 @@ fn body_start(page: &DisplayPage) -> usize {
     page.watermark_primitive_count.unwrap_or(0).min(page.primitives.len())
 }
 
-pub fn paint_sheet(canvas: &mut Canvas, page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) {
-    let (width, height) = page_size(page);
-    let Some(sheet) = rect(0., 0., width, height) else { return };
-    let paper = page.background.as_deref().and_then(|value| color(value, 1.)).unwrap_or(rgb(0xFFFFFF));
-    canvas.fill(sheet.clone(), paper);
-    canvas.clip(sheet, FillRule::Winding);
-    let mut painter = Painter { canvas, glyphs, images, height, top: 0. };
-    painter.borders(&page.page_borders, true);
-    painter.all(&page.primitives[..body_start(page)]);
-    for region in [&page.header, &page.footer].into_iter().flatten() {
-        painter.all(&region.primitives);
-    }
-    painter.canvas.restore();
-}
-
-pub fn paint_cover(canvas: &mut Canvas, page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) {
-    let (width, height) = page_size(page);
-    let Some(sheet) = rect(0., 0., width, height) else { return };
-    canvas.clip(sheet, FillRule::Winding);
-    let mut painter = Painter { canvas, glyphs, images, height, top: 0. };
-    for area in &page.note_areas {
-        painter.all(&area.separator_primitives);
-        painter.all(&area.primitives);
-    }
-    painter.borders(&page.page_borders, false);
-    painter.canvas.restore();
+pub fn paper(page: &DisplayPage) -> Color {
+    page.background.as_deref().and_then(|value| color(value, 1.)).unwrap_or(rgb(0xFFFFFF))
 }
 
 pub fn paint_bands(page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) -> Vec<Band> {
@@ -198,19 +174,43 @@ pub fn paint_bands(page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) -> 
             _ => bands.push((key.clone(), *top, range.clone())),
         }
     }
-    bands
+    let size = (width, height);
+    let sheet = |name: &str| (name.to_owned(), 0);
+    let mut painted: Vec<Band> = [
+        band(sheet("page borders"), 0., size, glyphs, images, |painter| painter.borders(&page.page_borders, true)),
+        band(sheet("watermark"), 0., size, glyphs, images, |painter| painter.all(&page.primitives[..body_start(page)])),
+        band(sheet("header"), 0., size, glyphs, images, |painter| page.header.iter().for_each(|region| painter.all(&region.primitives))),
+        band(sheet("footer"), 0., size, glyphs, images, |painter| page.footer.iter().for_each(|region| painter.all(&region.primitives))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    painted.extend(bands.into_iter().filter_map(|(key, origin_y, range)| band(key, origin_y, size, glyphs, images, |painter| painter.all(&page.primitives[range]))));
+    painted.extend(
+        [
+            band(sheet("notes"), 0., size, glyphs, images, |painter| {
+                for area in &page.note_areas {
+                    painter.all(&area.separator_primitives);
+                    painter.all(&area.primitives);
+                }
+            }),
+            band(sheet("front borders"), 0., size, glyphs, images, |painter| painter.borders(&page.page_borders, false)),
+        ]
         .into_iter()
-        .filter_map(|(key, origin_y, range)| {
-            let mut canvas = Canvas::new();
-            Painter { canvas: &mut canvas, glyphs, images, height, top: origin_y }.all(&page.primitives[range]);
-            let inked = inked_rows(&canvas)?;
-            let on_page = inked.start.max(-origin_y as f32)..inked.end.min(height - origin_y as f32);
-            // zgx repaints only part of a canvas while what it paints within stays put; a typed line can widen the
-            // text, so the band claims the page's width.
-            canvas.fill(Path::rectangle(Rect::new(0., on_page.start, width, on_page.end - on_page.start)), Color(0, 0, 0, 0));
-            (!on_page.is_empty()).then_some(Band { key, origin_y, inked: on_page, canvas })
-        })
-        .collect()
+        .flatten(),
+    );
+    painted
+}
+
+fn band(key: BandKey, origin_y: f64, (width, height): (f32, f32), glyphs: &Glyphs, images: &mut Images, paint: impl FnOnce(&mut Painter)) -> Option<Band> {
+    let mut canvas = Canvas::new();
+    paint(&mut Painter { canvas: &mut canvas, glyphs, images, height, top: origin_y });
+    let inked = inked_rows(&canvas)?;
+    let on_page = inked.start.max(-origin_y as f32)..inked.end.min(height - origin_y as f32);
+    // zgx repaints only part of a canvas while what it paints within stays put; a typed line can widen the
+    // text, so the band claims the page's width.
+    canvas.fill(Path::rectangle(Rect::new(0., on_page.start, width, on_page.end - on_page.start)), Color(0, 0, 0, 0));
+    (!on_page.is_empty()).then_some(Band { key, origin_y, inked: on_page, canvas })
 }
 
 fn inked_rows(canvas: &Canvas) -> Option<Range<f32>> {
@@ -534,9 +534,10 @@ fn css_font(font: &str) -> (f32, FontStyle) {
 mod tests {
     use betteroffice_docx::{Document, PngTarget, RenderOptions};
     use zgx::compose::prelude::*;
-    use zgx::scene::CanvasView;
+    use zgx::canvas::Path;
+    use zgx::scene::{CanvasView, Rect};
 
-    use super::{Glyphs, Images, paint_bands, paint_cover, paint_sheet};
+    use super::{Glyphs, Images, paint_bands, paper};
     use crate::docx::host::Host;
     use crate::docx::render::decode;
     use crate::docx::sample;
@@ -573,14 +574,13 @@ mod tests {
         let page = &update.layout.pages()[0];
         let (width, height) = (page.width.as_f64().unwrap() as f32, page.height.as_f64().unwrap() as f32);
         let images = &mut Images::default();
-        let (mut sheet, mut cover) = (Canvas::new(), Canvas::new());
+        let mut sheet = Canvas::new();
 
-        paint_sheet(&mut sheet, page, &glyphs, images);
+        sheet.fill(Path::rectangle(Rect::new(0., 0., width, height)), paper(page));
         let bands = paint_bands(page, &glyphs, images);
-        paint_cover(&mut cover, page, &glyphs, images);
 
         assert!(bands.len() > 1, "the body should be drawn in several bands, not {}", bands.len());
-        let layers = std::iter::once((&sheet, 0.)).chain(bands.iter().map(|band| (&band.canvas, band.origin_y as f32))).chain([(&cover, 0.)]);
+        let layers = std::iter::once((&sheet, 0.)).chain(bands.iter().map(|band| (&band.canvas, band.origin_y as f32)));
         let mut ours = vec![0_f32; width as usize * height as usize * 4];
         for (canvas, top) in layers {
             let layer = zgx_gpu::canvas::rasterize_viewed(canvas, CanvasView { x: 0., y: top, scale: 1. }, width, height, 1.).unwrap();
