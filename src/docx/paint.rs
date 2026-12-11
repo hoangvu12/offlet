@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -12,7 +14,7 @@ use super::engine::attrs;
 use crate::xlsx::paint::hex;
 use serde_json::Number;
 use zgx::affine::Affine;
-use zgx::canvas::{CanvasText, FillRule, Path, Stroke, TextAnchor, TextBaseline};
+use zgx::canvas::{CanvasText, FillRule, Path, Stroke, TextAnchor, TextBaseline, commands_bounds};
 use zgx::compose::prelude::*;
 use zgx::image::ImageData;
 use zgx::scene::{Color, Rect};
@@ -115,22 +117,49 @@ struct Painter<'a> {
     glyphs: &'a Glyphs,
     images: &'a mut Images,
     height: f32,
+    top: f64,
 }
 
-pub fn paint_page(canvas: &mut Canvas, page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) {
-    let (width, height) = (page.width.as_f64().unwrap_or(0.) as f32, page.height.as_f64().unwrap_or(0.) as f32);
+pub struct Band {
+    pub key: BandKey,
+    pub origin_y: f64,
+    pub inked: Range<f32>,
+    pub canvas: Canvas,
+}
+
+pub type BandKey = (String, usize);
+
+const TALL: f64 = 48.;
+const BLOCKS_PER_BAND: u64 = 4;
+
+fn page_size(page: &DisplayPage) -> (f32, f32) {
+    (page.width.as_f64().unwrap_or(0.) as f32, page.height.as_f64().unwrap_or(0.) as f32)
+}
+
+fn body_start(page: &DisplayPage) -> usize {
+    page.watermark_primitive_count.unwrap_or(0).min(page.primitives.len())
+}
+
+pub fn paint_sheet(canvas: &mut Canvas, page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) {
+    let (width, height) = page_size(page);
     let Some(sheet) = rect(0., 0., width, height) else { return };
     let paper = page.background.as_deref().and_then(|value| color(value, 1.)).unwrap_or(rgb(0xFFFFFF));
     canvas.fill(sheet.clone(), paper);
     canvas.clip(sheet, FillRule::Winding);
-    let mut painter = Painter { canvas, glyphs, images, height };
+    let mut painter = Painter { canvas, glyphs, images, height, top: 0. };
     painter.borders(&page.page_borders, true);
-    let (watermark, body) = page.primitives.split_at(page.watermark_primitive_count.unwrap_or(0).min(page.primitives.len()));
-    painter.all(watermark);
+    painter.all(&page.primitives[..body_start(page)]);
     for region in [&page.header, &page.footer].into_iter().flatten() {
         painter.all(&region.primitives);
     }
-    painter.all(body);
+    painter.canvas.restore();
+}
+
+pub fn paint_cover(canvas: &mut Canvas, page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) {
+    let (width, height) = page_size(page);
+    let Some(sheet) = rect(0., 0., width, height) else { return };
+    canvas.clip(sheet, FillRule::Winding);
+    let mut painter = Painter { canvas, glyphs, images, height, top: 0. };
     for area in &page.note_areas {
         painter.all(&area.separator_primitives);
         painter.all(&area.primitives);
@@ -139,7 +168,75 @@ pub fn paint_page(canvas: &mut Canvas, page: &DisplayPage, glyphs: &Glyphs, imag
     painter.canvas.restore();
 }
 
+pub fn paint_bands(page: &DisplayPage, glyphs: &Glyphs, images: &mut Images) -> Vec<Band> {
+    let mut blocks: Vec<(BandKey, f64, Range<usize>)> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (index, primitive) in page.primitives.iter().enumerate().skip(body_start(page)) {
+        let attrs = attrs(primitive);
+        let block = attrs.block_key.clone().or_else(|| attrs.block_id.as_ref().map(Number::to_string)).or_else(|| attrs.para_id.clone()).unwrap_or_default();
+        match blocks.last_mut() {
+            Some(((key, _), _, range)) if *key == block => range.end = index + 1,
+            _ => {
+                let occurrence = seen.entry(block.clone()).or_default();
+                blocks.push(((block, *occurrence), top_of(primitive), index..index + 1));
+                *occurrence += 1;
+            }
+        }
+    }
+    let (width, height) = page_size(page);
+    let is_tall = |i: usize| blocks.get(i + 1).map_or(f64::from(height), |next| next.1) - blocks[i].1 >= TALL;
+    let is_hash_anchor = |key: &BandKey| {
+        let mut hasher = std::hash::DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish().is_multiple_of(BLOCKS_PER_BAND)
+    };
+    let starts_band = |i: usize| i == 0 || is_tall(i) || is_tall(i - 1) || is_hash_anchor(&blocks[i].0);
+    let mut bands: Vec<(BandKey, f64, Range<usize>)> = Vec::new();
+    for (i, (key, top, range)) in blocks.iter().enumerate() {
+        match bands.last_mut() {
+            Some((_, _, band)) if !starts_band(i) => band.end = range.end,
+            _ => bands.push((key.clone(), *top, range.clone())),
+        }
+    }
+    bands
+        .into_iter()
+        .filter_map(|(key, origin_y, range)| {
+            let mut canvas = Canvas::new();
+            Painter { canvas: &mut canvas, glyphs, images, height, top: origin_y }.all(&page.primitives[range]);
+            let inked = inked_rows(&canvas)?;
+            let on_page = inked.start.max(-origin_y as f32)..inked.end.min(height - origin_y as f32);
+            // zgx repaints only part of a canvas while what it paints within stays put; a typed line can widen the
+            // text, so the band claims the page's width.
+            canvas.fill(Path::rectangle(Rect::new(0., on_page.start, width, on_page.end - on_page.start)), Color(0, 0, 0, 0));
+            (!on_page.is_empty()).then_some(Band { key, origin_y, inked: on_page, canvas })
+        })
+        .collect()
+}
+
+fn inked_rows(canvas: &Canvas) -> Option<Range<f32>> {
+    let shapes = commands_bounds(canvas.commands()).map(|[_, y0, _, y1]| y0..y1);
+    let texts = canvas.texts().iter().map(|text| text.y..text.y + text.size * 1.5);
+    shapes.into_iter().chain(texts).reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+}
+
+fn top_of(primitive: &Primitive) -> f64 {
+    let at = |value: &Number| value.as_f64().unwrap_or(0.);
+    match primitive {
+        Primitive::GlyphRun(run) => run.glyphs.first().map_or(0., |glyph| glyph.y),
+        Primitive::Text(run) => at(&run.baseline_y),
+        Primitive::Rect(r) => at(&r.y),
+        Primitive::Line(line) => at(&line.y1).min(at(&line.y2)),
+        Primitive::Decoration(d) => at(&d.y),
+        Primitive::Image(image) => at(&image.y),
+        Primitive::Shape(shape) => at(&shape.y),
+    }
+}
+
 impl Painter<'_> {
+    fn y(&self, value: &Number) -> f32 {
+        (value.as_f64().unwrap_or(0.) - self.top) as f32
+    }
+
     fn all(&mut self, primitives: &[Primitive]) {
         for primitive in primitives {
             self.primitive(primitive);
@@ -170,13 +267,13 @@ impl Painter<'_> {
             Primitive::GlyphRun(run) => self.glyph_run(run, opacity),
             Primitive::Text(run) => self.text(run, opacity),
             Primitive::Rect(r) => {
-                if let (Some(path), Some(fill)) = (rect(number(&r.x), number(&r.y), number(&r.w), number(&r.h)), color(&r.fill, opacity)) {
+                if let (Some(path), Some(fill)) = (rect(number(&r.x), self.y(&r.y), number(&r.w), number(&r.h)), color(&r.fill, opacity)) {
                     self.canvas.fill(path, fill);
                 }
             }
             Primitive::Line(line) => self.line(line, opacity),
             Primitive::Decoration(d) => {
-                let (x, y, w, h) = (number(&d.x), number(&d.y), number(&d.w), number(&d.h));
+                let (x, y, w, h) = (number(&d.x), self.y(&d.y), number(&d.w), number(&d.h));
                 let Some(ink) = color(&d.color, opacity) else { return self.unclip(clipped) };
                 let middle = (x, y + h / 2., x + w, y + h / 2.);
                 let thickness = h.max(1.);
@@ -205,9 +302,10 @@ impl Painter<'_> {
     fn clip_path(&self, clip: &ClipRect, full_height: bool) -> Option<Path> {
         let (x, w) = (optional(clip.x.as_ref()), optional(clip.w.as_ref()).max(0.));
         if full_height {
-            return rect(x, 0., w, self.height);
+            return rect(x, -self.top as f32, w, self.height);
         }
-        rect(x, optional(clip.y.as_ref()), w, optional(clip.h.as_ref()).max(0.))
+        let y = clip.y.as_ref().map_or(-self.top as f32, |y| self.y(y));
+        rect(x, y, w, optional(clip.h.as_ref()).max(0.))
     }
 
     fn glyph_run(&mut self, run: &GlyphRunPrimitive, opacity: f32) {
@@ -216,7 +314,7 @@ impl Painter<'_> {
         if run.glyphs.is_empty() || !size.is_finite() || size <= 0. {
             return;
         }
-        let visual = visual_transform(run, size);
+        let visual = visual_transform(run, size, self.top);
         let clip = run.paint_clip.as_ref().and_then(|clip| self.clip_path(clip, true));
         let clipped = clip.is_some();
         if let Some(clip) = clip {
@@ -224,7 +322,7 @@ impl Painter<'_> {
         }
         for glyph in &run.glyphs {
             let Some(Some(unit)) = self.glyphs.0.get(&(run.font_id, glyph.id)) else { continue };
-            let placed = Affine::scale(size, size).then(Affine::translation(glyph.x as f32, glyph.y as f32)).then(visual);
+            let placed = Affine::scale(size, size).then(Affine::translation(glyph.x as f32, (glyph.y - self.top) as f32)).then(visual);
             let mut b = Path::builder();
             b.append(unit).transform(placed);
             if let Ok(path) = b.build() {
@@ -242,7 +340,7 @@ impl Painter<'_> {
         self.canvas.text(CanvasText {
             text: text.into(),
             x: number(&run.x),
-            y: number(&run.baseline_y) - size * 0.8,
+            y: self.y(&run.baseline_y) - size * 0.8,
             size,
             color: ink,
             font,
@@ -255,7 +353,7 @@ impl Painter<'_> {
 
     fn line(&mut self, line: &LinePrimitive, opacity: f32) {
         let Some(ink) = color(&line.color, opacity) else { return };
-        let ends = (number(&line.x1), number(&line.y1), number(&line.x2), number(&line.y2));
+        let ends = (number(&line.x1), self.y(&line.y1), number(&line.x2), self.y(&line.y2));
         let width = number(&line.stroke_width).max(0.5);
         match (&line.dash, line.border_style.unwrap_or(DisplayBorderStyle::Solid)) {
             (Some(pattern), style) if !matches!(style, DisplayBorderStyle::Double | DisplayBorderStyle::Triple | DisplayBorderStyle::ThinThick | DisplayBorderStyle::ThickThin) => {
@@ -291,7 +389,7 @@ impl Painter<'_> {
     }
 
     fn image(&mut self, image: &ImagePrimitive, opacity: f32) {
-        let (x, y, w, h) = (number(&image.x), number(&image.y), number(&image.w), number(&image.h));
+        let (x, y, w, h) = (number(&image.x), self.y(&image.y), number(&image.w), number(&image.h));
         let Some(frame) = rect(x, y, w, h) else { return };
         let Some(data) = self.images.get(&image.rel_id) else {
             self.canvas.stroke(frame, rgb(0xA0A0A0), Stroke { width: 1., ..Default::default() });
@@ -313,19 +411,19 @@ impl Painter<'_> {
         let mut b = Path::builder();
         for command in &shape.geometry_path {
             match command {
-                ShapePathCommand::Move { x, y } => b.move_to(number(x), number(y)),
-                ShapePathCommand::Line { x, y } => b.line_to(number(x), number(y)),
-                ShapePathCommand::Quad { cpx, cpy, x, y } => b.quadratic_to(number(cpx), number(cpy), number(x), number(y)),
+                ShapePathCommand::Move { x, y } => b.move_to(number(x), self.y(y)),
+                ShapePathCommand::Line { x, y } => b.line_to(number(x), self.y(y)),
+                ShapePathCommand::Quad { cpx, cpy, x, y } => b.quadratic_to(number(cpx), self.y(cpy), number(x), self.y(y)),
                 ShapePathCommand::Cubic { cp1x, cp1y, cp2x, cp2y, x, y } => b.cubic_to(
-                    Point::new(number(cp1x), number(cp1y)),
-                    Point::new(number(cp2x), number(cp2y)),
-                    Point::new(number(x), number(y)),
+                    Point::new(number(cp1x), self.y(cp1y)),
+                    Point::new(number(cp2x), self.y(cp2y)),
+                    Point::new(number(x), self.y(y)),
                 ),
                 ShapePathCommand::Close => b.close(),
             };
         }
         if let Some(transform) = &shape.transform {
-            let (x, y, w, h) = (number(&shape.x), number(&shape.y), number(&shape.w), number(&shape.h));
+            let (x, y, w, h) = (number(&shape.x), self.y(&shape.y), number(&shape.w), number(&shape.h));
             let flip = Affine::scale(if transform.flip_h { -1. } else { 1. }, if transform.flip_v { -1. } else { 1. });
             let turn = Affine::rotation(optional(transform.rotation.as_ref()).to_radians());
             b.transform(flip.then(turn).around(x + w / 2., y + h / 2.));
@@ -381,7 +479,7 @@ fn dash(style: DisplayBorderStyle, width: f32) -> Vec<f32> {
     }
 }
 
-fn visual_transform(run: &GlyphRunPrimitive, size: f32) -> Affine {
+fn visual_transform(run: &GlyphRunPrimitive, size: f32, page_top: f64) -> Affine {
     let rotation = run.rotation_deg.as_ref().map(number);
     let stretch = run.horizontal_scale.as_ref().map(|scale| number(scale) / 100.).filter(|scale| *scale > 0.);
     if rotation.is_none() && stretch.is_none() {
@@ -392,7 +490,7 @@ fn visual_transform(run: &GlyphRunPrimitive, size: f32) -> Affine {
         left = left.min(glyph.x as f32);
         right = right.max((glyph.x + glyph.advance) as f32);
     }
-    let top = run.glyphs[0].y as f32 - size * 0.8;
+    let top = (run.glyphs[0].y - page_top) as f32 - size * 0.8;
     let middle = top + size * 0.6;
     let mut transform = Affine::IDENTITY;
     if let Some(scale) = stretch {
@@ -436,8 +534,9 @@ fn css_font(font: &str) -> (f32, FontStyle) {
 mod tests {
     use betteroffice_docx::{Document, PngTarget, RenderOptions};
     use zgx::compose::prelude::*;
+    use zgx::scene::CanvasView;
 
-    use super::{Glyphs, Images, paint_page};
+    use super::{Glyphs, Images, paint_bands, paint_cover, paint_sheet};
     use crate::docx::host::Host;
     use crate::docx::render::decode;
     use crate::docx::sample;
@@ -473,16 +572,31 @@ mod tests {
         glyphs.add(update.outlines);
         let page = &update.layout.pages()[0];
         let (width, height) = (page.width.as_f64().unwrap() as f32, page.height.as_f64().unwrap() as f32);
-        let mut canvas = Canvas::new();
+        let images = &mut Images::default();
+        let (mut sheet, mut cover) = (Canvas::new(), Canvas::new());
 
-        paint_page(&mut canvas, page, &glyphs, &mut Images::default());
+        paint_sheet(&mut sheet, page, &glyphs, images);
+        let bands = paint_bands(page, &glyphs, images);
+        paint_cover(&mut cover, page, &glyphs, images);
 
-        let ours = zgx_gpu::canvas::rasterize(&canvas, width, height, 1.).unwrap();
+        assert!(bands.len() > 1, "the body should be drawn in several bands, not {}", bands.len());
+        let layers = std::iter::once((&sheet, 0.)).chain(bands.iter().map(|band| (&band.canvas, band.origin_y as f32))).chain([(&cover, 0.)]);
+        let mut ours = vec![0_f32; width as usize * height as usize * 4];
+        for (canvas, top) in layers {
+            let layer = zgx_gpu::canvas::rasterize_viewed(canvas, CanvasView { x: 0., y: top, scale: 1. }, width, height, 1.).unwrap();
+            for (under, over) in ours.as_chunks_mut::<4>().0.iter_mut().zip(layer.pixels().as_chunks::<4>().0) {
+                let alpha = f32::from(over[3]) / 255.;
+                for channel in 0..3 {
+                    under[channel] = f32::from(over[channel]) * alpha + under[channel] * (1. - alpha);
+                }
+            }
+        }
+        let ours: Vec<u8> = ours.iter().map(|channel| channel.round() as u8).collect();
         let theirs = Document::open(&bytes).unwrap().render_png(PngTarget { page: 0 }, &RenderOptions { scale: 1. }).unwrap();
         let theirs = decode(&theirs.bytes).unwrap();
-        assert_eq!((ours.width(), ours.height()), (theirs.width, theirs.height));
+        assert_eq!((width as u32, height as u32), (theirs.width, theirs.height));
         let (mut inked, mut differing) = (0, 0);
-        for (a, b) in ours.pixels().as_chunks::<4>().0.iter().zip(theirs.pixels.as_chunks::<4>().0) {
+        for (a, b) in ours.as_chunks::<4>().0.iter().zip(theirs.pixels.as_chunks::<4>().0) {
             if a[..3].iter().chain(&b[..3]).any(|channel| *channel < 245) {
                 inked += 1;
             }
