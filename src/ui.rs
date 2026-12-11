@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use zgx::compose::prelude::*;
-use zgx::input::{InputEvent, Key};
+use zgx::input::{InputEvent, Key, PointerButton};
 use zgx::platform::PlatformService;
 use zgx::theme::{Themes, TokenId};
 
@@ -13,6 +13,7 @@ use crate::format::Format;
 use crate::icons::{Icon, app_mark, icon};
 use crate::pdf;
 use crate::pdf::layout::step;
+use crate::tabs::Workspace;
 use crate::theme;
 use crate::xlsx::geometry::cell_name;
 use crate::xlsx::entry::{Field, caret_follower, editor_keys, highlight, mode_label};
@@ -59,7 +60,7 @@ pub fn icon_button(label: &str, glyph: Icon, size: f32, action: impl FnMut() + '
         .tooltip(label)
 }
 
-fn title_bar(app: &App) -> View {
+fn actions(app: &App) -> View {
     let save_visible = {
         let page = app.page.clone();
         move || matches!(page.get(), Page::Viewer(format) if format.editable()).then_some(())
@@ -80,25 +81,6 @@ fn title_bar(app: &App) -> View {
             .accessible_label("Home")
             .tooltip("Home")
     };
-    let title = {
-        let (name, page) = (app.file_name.clone(), app.page.clone());
-        let (loading, saving) = (app.loading_name.clone(), app.saving.clone());
-        text_signal(move || match page.get() {
-            Page::Start => "Offlet".to_string(),
-            Page::Loading => loading.get(),
-            Page::Viewer(_) if saving.get() => format!("Saving {}…", name.get()),
-            Page::Viewer(_) => name.get(),
-        })
-        .text_size(13.)
-        .text_color(theme::ink())
-        .truncate()
-    };
-    let dot = {
-        let dirty = app.dirty.clone();
-        div().w(DOT_SIZE).h(DOT_SIZE).mt(4.).rounded(DOT_SIZE / 2.).bg(theme::unsaved()).reactive_style(move || {
-            if dirty.get() { Styles::new().visible() } else { Styles::new().invisible() }
-        })
-    };
     let present_visible = {
         let page = app.page.clone();
         move || (page.get() == Page::Viewer(Format::Pptx)).then_some(())
@@ -107,14 +89,128 @@ fn title_bar(app: &App) -> View {
         let page = app.page.clone();
         move || (page.get() == Page::Viewer(Format::Pdf)).then_some(())
     };
-    let update_ready = {
-        let update = app.update.clone();
-        move || update.get()
-    };
     let app_for_save = app.clone();
     let app_for_present = app.clone();
     let app_for_find = app.clone();
-    let app_for_update = app.clone();
+    row()
+        .items_center()
+        .gap(4.)
+        .child(home)
+        .child(open_menu(app))
+        .child(div().child_when(save_visible, move |_, _| {
+            let app = app_for_save.clone();
+            ghost("Save", Icon::Save, theme::ink()).on_click(move || app.save())
+        }))
+        .child(div().child_when(present_visible, move |_, _| {
+            let app = app_for_present.clone();
+            ghost("Present", Icon::Presentation, theme::ink()).on_click(move || app.present(0)).tooltip("Present from the first slide (F5)")
+        }))
+        .child(div().child_when(find_visible, move |_, _| {
+            let app = app_for_find.clone();
+            ghost("Find", Icon::Search, theme::ink()).on_click(move || app.pdf.open_find())
+        }))
+}
+
+fn tab(workspace: &Workspace, app: &App) -> View {
+    let id = app.id;
+    let active = {
+        let tabs = workspace.tabs.clone();
+        move || tabs.with(|tabs| tabs.active().id == id)
+    };
+    let glyph = {
+        let page = app.page.clone();
+        move || match page.get() {
+            Page::Viewer(format) => format.icon(),
+            Page::Start | Page::Loading => Icon::File,
+        }
+    };
+    let name = {
+        let (name, page, loading) = (app.file_name.clone(), app.page.clone(), app.loading_name.clone());
+        text_signal(move || match page.get() {
+            Page::Start => "New tab".to_string(),
+            Page::Loading => loading.get(),
+            Page::Viewer(_) => name.get(),
+        })
+        .text_size(13.)
+        .text_color(theme::ink())
+        .truncate()
+        .grow()
+        .min_w(0.)
+    };
+    let dot = {
+        let dirty = app.dirty.clone();
+        div().w(DOT_SIZE).h(DOT_SIZE).rounded(DOT_SIZE / 2.).bg(theme::unsaved()).reactive_style(move || {
+            if dirty.get() { Styles::new().visible() } else { Styles::new().invisible() }
+        })
+    };
+    let (pick, middle, close) = (workspace.clone(), workspace.clone(), workspace.clone());
+    button()
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .items_center()
+                .gap(DOT_GAP)
+                .pl(10.)
+                .pr(4.)
+                .child(div().text_color(theme::muted()).child(switch(glyph, |glyph, _| icon(glyph, 14.))))
+                .child(name)
+                .child(dot)
+                .child(icon_button("Close tab", Icon::Close, 22., move || close.close(id))),
+        )
+        .w(200.)
+        .min_w(72.)
+        .flex_shrink(1.)
+        .h(32.)
+        .p(0.)
+        .rounded(6.)
+        .border(0.)
+        .reactive_style(move || if active() { Styles::new().bg(theme::paper()) } else { Styles::new().bg(rgba(0)) })
+        .hover(|s| s.bg(theme::hover()))
+        .on_event(move |e| match e.event {
+            InputEvent::PointerDown { button: PointerButton::Primary, .. } => pick.switch(id),
+            InputEvent::PointerDown { button: PointerButton::Middle, .. } => {
+                e.prevent_default();
+                middle.close(id);
+            }
+            _ => {}
+        })
+}
+
+fn tab_strip(workspace: &Workspace) -> View {
+    let ids = {
+        let tabs = workspace.tabs.clone();
+        move || tabs.with(|tabs| tabs.ids())
+    };
+    let strip = workspace.clone();
+    let add = workspace.clone();
+    row()
+        .min_w(0.)
+        .flex_shrink(1.)
+        .items_center()
+        .gap(2.)
+        .child(
+            keyed(ids, move |id, _| strip.tabs.with_untracked(|tabs| tabs.get(id).cloned()).map_or_else(div, |app| tab(&strip, &app)))
+                .flex_row()
+                .min_w(0.)
+                .flex_shrink(1.)
+                .items_center()
+                .gap(2.),
+        )
+        .child(icon_button("New tab (Ctrl+T)", Icon::Plus, 28., move || add.new_tab()))
+}
+
+fn title_bar(workspace: &Workspace) -> View {
+    let active = {
+        let tabs = workspace.tabs.clone();
+        move || tabs.with(|tabs| tabs.active().id)
+    };
+    let shown = workspace.clone();
+    let update_ready = {
+        let update = workspace.update.clone();
+        move || update.get()
+    };
+    let app_for_update = workspace.clone();
     column()
         .w_full()
         .child(
@@ -123,42 +219,17 @@ fn title_bar(app: &App) -> View {
                 .h(40.)
                 .bg(theme::chrome())
                 .items_center()
+                .gap(8.)
+                .pl(7.)
+                .pr(CAPTION_BUTTONS)
                 .window_drag()
-                .child(
-                    row()
-                        .grow()
-                        .flex_basis(0.)
-                        .items_center()
-                        .pl(7.)
-                        .gap(4.)
-                        .child(home)
-                        .child(open_menu(app))
-                        .child(div().child_when(save_visible, move |_, _| {
-                            let app = app_for_save.clone();
-                            ghost("Save", Icon::Save, theme::ink()).on_click(move || app.save())
-                        }))
-                        .child(div().child_when(present_visible, move |_, _| {
-                            let app = app_for_present.clone();
-                            ghost("Present", Icon::Presentation, theme::ink()).on_click(move || app.present(0)).tooltip("Present from the first slide (F5)")
-                        }))
-                        .child(div().child_when(find_visible, move |_, _| {
-                            let app = app_for_find.clone();
-                            ghost("Find", Icon::Search, theme::ink()).on_click(move || app.pdf.open_find())
-                        })),
-                )
-                .child(row().min_w(0.).items_center().gap(DOT_GAP).pl(DOT_GAP + DOT_SIZE).child(title).child(dot))
-                .child(
-                    row()
-                        .grow()
-                        .flex_basis(0.)
-                        .items_center()
-                        .justify_end()
-                        .pr(CAPTION_BUTTONS)
-                        .child(div().child_when(update_ready, move |version, _| {
-                            let app = app_for_update.clone();
-                            ghost("Restart to update", Icon::Restart, theme::accent()).on_click(move || app.restart()).tooltip(format!("Offlet {version} is ready"))
-                        })),
-                ),
+                .child(switch(active, move |_, _| actions(&shown.active())))
+                .child(tab_strip(workspace))
+                .child(div().grow())
+                .child(div().child_when(update_ready, move |version, _| {
+                    let workspace = app_for_update.clone();
+                    ghost("Restart to update", Icon::Restart, theme::accent()).on_click(move || workspace.restart()).tooltip(format!("Offlet {version} is ready"))
+                })),
         )
         .child(div().w_full().h(1.).bg(theme::hairline()))
 }
@@ -507,16 +578,28 @@ fn viewer(app: &App, themes: Rc<Themes>) -> View {
         .child(bottom_bar(app))
 }
 
-fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
-    let app = app.clone();
+fn tab_keys(workspace: &Workspace, key: &Key, character: &str, shift: bool) -> bool {
+    match (key, character) {
+        (Key::Tab, _) => workspace.step(if shift { -1 } else { 1 }),
+        (_, "t") => workspace.new_tab(),
+        (_, "w") => workspace.close(workspace.active().id),
+        (_, n) if n.len() == 1 && ("1"..="9").contains(&n) => workspace.pick(n.parse().unwrap_or(1)),
+        _ => return false,
+    }
+    true
+}
+
+fn shortcuts(workspace: &Workspace) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
+    let workspace = workspace.clone();
     move |e| {
         if let InputEvent::FilesDrop { paths, .. } = &e.event {
-            if let Some(path) = paths.first() {
-                app.open(path.clone());
+            for path in paths.iter() {
+                workspace.open(path.clone());
             }
             return;
         }
         let InputEvent::KeyDown { key, modifiers, .. } = &e.event else { return };
+        let app = workspace.active();
         let slides = app.page.get() == Page::Viewer(Format::Pptx);
         if slides && crate::pptx::view::keys(&app, key, modifiers) {
             e.prevent_default();
@@ -543,6 +626,11 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
             Key::Character(c) => c.to_lowercase(),
             _ => String::new(),
         };
+        if !modifiers.alt && tab_keys(&workspace, key, &character, modifiers.shift) {
+            e.prevent_default();
+            e.stop_propagation();
+            return;
+        }
         let handled = match (key, character.as_str()) {
             (_, "o") => { app.choose_file(); true }
             (_, "f") if pdf => { app.pdf.open_find(); true }
@@ -571,10 +659,15 @@ fn shortcuts(app: &App) -> impl FnMut(&mut zgx::input::EventContext) + 'static {
     }
 }
 
-pub fn root(app: &App, themes: Rc<Themes>) -> View {
+fn pane(workspace: &Workspace, app: &App, themes: Rc<Themes>) -> View {
+    let id = app.id;
     let page = {
         let page = app.page.clone();
         move || page.get()
+    };
+    let shown = {
+        let tabs = workspace.tabs.clone();
+        move || tabs.with(|tabs| tabs.active().id == id)
     };
     let body_app = app.clone();
     let banner_app = app.clone();
@@ -583,23 +676,16 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
         move || problem.get().filter(|_| matches!(page.get(), Page::Viewer(_)))
     };
     let platform_nodes = app.nodes.clone();
-    let not_presenting = {
-        let presenting = app.presenting.clone();
-        move || (!presenting.get()).then_some(())
-    };
-    let bar_app = app.clone();
+    let pane_nodes = app.nodes.clone();
     column()
         .w_full()
         .h_full()
-        .bg(theme::paper())
-        .font_family("Segoe UI")
-        .takes_unfocused_keys()
-        .on_event(shortcuts(app))
+        .reactive_style(move || if shown() { Styles::new().flex() } else { Styles::new().hidden() })
+        .on_mount(move |handle| pane_nodes.borrow_mut().pane = Some(handle))
         .child(component(move |cx| {
             platform_nodes.borrow_mut().platform = cx.try_service::<PlatformService>();
             div()
         }))
-        .child(div().w_full().focus_on_press(false).child_when(not_presenting, move |_, _| title_bar(&bar_app)))
         .child(div().w_full().child_when(viewer_problem, move |p, _| div().w_full().p(8.).bg(theme::chrome()).child(banner(&banner_app, p))))
         .child(div().grow().min_h(0.).w_full().child(switch(page, move |page, _| match page {
             Page::Start => start(&body_app),
@@ -610,4 +696,31 @@ pub fn root(app: &App, themes: Rc<Themes>) -> View {
             Page::Viewer(Format::Docx) => docx::view::viewer(&body_app, themes.clone()),
             Page::Viewer(Format::Markdown) => crate::markdown::view::viewer(&body_app, themes.clone()),
         })))
+}
+
+pub fn root(workspace: &Workspace, themes: Rc<Themes>) -> View {
+    let not_presenting = {
+        let tabs = workspace.tabs.clone();
+        move || (!tabs.with(|tabs| tabs.active().presenting.get())).then_some(())
+    };
+    let ids = {
+        let tabs = workspace.tabs.clone();
+        move || tabs.with(|tabs| tabs.ids())
+    };
+    let bar_workspace = workspace.clone();
+    let panes = workspace.clone();
+    column()
+        .w_full()
+        .h_full()
+        .bg(theme::paper())
+        .font_family("Segoe UI")
+        .takes_unfocused_keys()
+        .on_event(shortcuts(workspace))
+        .child(div().w_full().focus_on_press(false).child_when(not_presenting, move |_, _| title_bar(&bar_workspace)))
+        .child(
+            keyed(ids, move |id, _| panes.tabs.with_untracked(|tabs| tabs.get(id).cloned()).map_or_else(div, |app| pane(&panes, &app, themes.clone())))
+                .grow()
+                .min_h(0.)
+                .w_full(),
+        )
 }

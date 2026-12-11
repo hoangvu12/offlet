@@ -9,9 +9,9 @@ use betteroffice_xlsx::{
 };
 use zgx::platform::PlatformService;
 use zgx::compose::NodeHandle;
-use zgx::reactive::Signal;
+use zgx::reactive::{Runtime, Signal};
 use zgx::task::LatestReceiver;
-use zgx::widgets::Ui;
+use zgx::widgets::FocusSnapshot;
 use zgx_desktop::{FileDialogOptions, FileDialogs, FileFilter, PromptButtons, PromptLevel, PromptOptions, PromptResponse, TaskSpawner, WindowHandle, WindowInfo};
 
 use crate::docx;
@@ -20,6 +20,7 @@ use crate::markdown;
 use crate::pptx::deck::{Deck, read_deck};
 use crate::pdf;
 use crate::recent::{self, Recent};
+use crate::tabs::{Tab, Workspace};
 use crate::update;
 use crate::xlsx::clipboard::Copied;
 use crate::xlsx::entry::{self, Entry};
@@ -198,12 +199,17 @@ pub struct Nodes {
     pub stage: Option<NodeHandle>,
     pub thumbs: Vec<NodeHandle>,
     pub platform: Option<Rc<PlatformService>>,
+    pub pane: Option<NodeHandle>,
+    pub focus: Option<FocusSnapshot>,
 }
 
 #[derive(Clone)]
 pub struct App {
+    pub id: u64,
+    workspace: Workspace,
     pub page: Signal<Page>,
     pub loading_name: Signal<String>,
+    loading_path: Rc<RefCell<Option<PathBuf>>>,
     pub problem: Signal<Option<Problem>>,
     pub notice: Signal<Option<String>>,
     pub recents: Signal<Vec<Recent>>,
@@ -272,42 +278,45 @@ fn open_problem(name: &str, error: &betteroffice_xlsx::Error) -> Problem {
 }
 
 impl App {
-    pub fn new(ui: &Ui, window: WindowHandle, window_info: WindowInfo, dialogs: FileDialogs, tasks: TaskSpawner) -> Self {
+    pub fn new(workspace: &Workspace, runtime: &Runtime, id: u64) -> Self {
         Self {
-            page: ui.signal(Page::Start),
-            loading_name: ui.signal(String::new()),
-            problem: ui.signal(None),
-            notice: ui.signal(None),
-            recents: ui.signal(recent::load()),
+            id,
+            workspace: workspace.clone(),
+            page: runtime.signal(Page::Start),
+            loading_name: runtime.signal(String::new()),
+            loading_path: Rc::default(),
+            problem: runtime.signal(None),
+            notice: runtime.signal(None),
+            recents: workspace.recents.clone(),
             file: Rc::new(RefCell::new(None)),
-            revision: ui.signal(0),
-            file_name: ui.signal(String::new()),
-            dirty: ui.signal(false),
-            saving: ui.signal(false),
+            revision: runtime.signal(0),
+            file_name: runtime.signal(String::new()),
+            dirty: runtime.signal(false),
+            saving: runtime.signal(false),
             after_save: Rc::default(),
-            sheet: ui.signal(0),
-            tabs: ui.signal(Vec::new()),
-            selection: ui.signal(Selection::default()),
-            scroll: ui.signal((0., 0.)),
-            zoom: ui.signal(1.),
-            find: Find::new(ui),
-            editing: ui.signal(false),
-            entry: Entry::new(ui),
-            input: ui.signal(String::new()),
+            sheet: runtime.signal(0),
+            tabs: runtime.signal(Vec::new()),
+            selection: runtime.signal(Selection::default()),
+            scroll: runtime.signal((0., 0.)),
+            zoom: runtime.signal(1.),
+            find: Find::new(runtime),
+            editing: runtime.signal(false),
+            entry: Entry::new(runtime),
+            input: runtime.signal(String::new()),
             viewport: Rc::new(Cell::new((0., 0.))),
             nodes: Rc::new(RefCell::new(Nodes::default())),
-            slide: ui.signal(0),
-            slide_count: ui.signal(0),
-            presenting: ui.signal(false),
-            show_ended: ui.signal(false),
-            pdf: pdf::Viewer::new(ui, tasks.clone()),
-            update: ui.signal(None),
+            slide: runtime.signal(0),
+            slide_count: runtime.signal(0),
+            presenting: runtime.signal(false),
+            show_ended: runtime.signal(false),
+            pdf: pdf::Viewer::new(runtime, workspace.tasks.clone()),
+            update: workspace.update.clone(),
             load_generation: Rc::new(Cell::new(0)),
             back: Rc::new(Cell::new(Page::Start)),
-            window_info,
-            window,
-            dialogs,
-            tasks,
+            window_info: workspace.window_info.clone(),
+            window: workspace.window.clone(),
+            dialogs: workspace.dialogs.clone(),
+            tasks: workspace.tasks.clone(),
         }
     }
 
@@ -383,6 +392,9 @@ impl App {
     }
 
     pub fn show_title(&self) {
+        if self.workspace.tabs.with_untracked(|tabs| tabs.active().id) != self.id {
+            return;
+        }
         let name = self.file_name.get();
         let title = if name.is_empty() { "Offlet".to_string() } else { format!("{name} - Offlet") };
         self.window.set_title(title);
@@ -402,14 +414,10 @@ impl App {
     }
 
     pub fn open(&self, path: PathBuf) {
-        if self.dirty.get() {
-            self.after_saving_or_discarding(move |app| app.open_unprompted(path));
-        } else {
-            self.open_unprompted(path);
-        }
+        self.workspace.open(path);
     }
 
-    fn open_unprompted(&self, path: PathBuf) {
+    pub fn open_unprompted(&self, path: PathBuf) {
         let name = file_name(&path);
         match Format::of(&path) {
             Some(Format::Xlsx) => self.load(path, read_workbook, App::show),
@@ -429,6 +437,7 @@ impl App {
             self.back.set(self.page.get());
         }
         self.page.set(Page::Loading);
+        *self.loading_path.borrow_mut() = Some(path.clone());
         let generation = self.load_generation.get() + 1;
         self.load_generation.set(generation);
 
@@ -447,6 +456,7 @@ impl App {
             if app.load_generation.get() != generation {
                 return;
             }
+            app.loading_path.borrow_mut().take();
             match result {
                 Ok(content) => show(&app, content, path),
                 Err(problem) => app.fail(problem),
@@ -462,6 +472,7 @@ impl App {
     }
 
     pub fn cancel_loading(&self) {
+        self.loading_path.borrow_mut().take();
         self.load_generation.set(self.load_generation.get() + 1);
         self.page.set(self.back.get());
     }
@@ -799,15 +810,7 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
         });
     }
 
-    pub fn ask_before_close(&self) -> bool {
-        if !self.dirty.get() && !self.saving.get() {
-            return true;
-        }
-        self.after_saving_or_discarding(|app| app.window.close());
-        false
-    }
-
-    fn after_saving_or_discarding(&self, then: impl FnOnce(&App) + 'static) {
+    pub fn after_saving_or_discarding(&self, then: impl FnOnce(&App) + 'static) {
         if self.saving.get() {
             self.when_saved(move |app| if app.dirty.get() { app.after_saving_or_discarding(then) } else { then(app) });
             return;
@@ -862,27 +865,23 @@ Yes saves your version over it. No reloads it from disk and drops your changes."
             }
         });
     }
+}
 
-    pub fn restart(&self) {
-        if self.dirty.get() {
-            self.after_saving_or_discarding(App::relaunch);
-        } else {
-            self.relaunch();
-        }
+impl Tab for App {
+    fn id(&self) -> u64 {
+        self.id
     }
 
-    fn relaunch(&self) {
-        let open_file = match self.page.get() {
-            Page::Viewer(_) => self.recents.with(|list| list.first().map(|r| r.path.clone())),
-            _ => None,
-        };
-        let launched = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(open_file).spawn());
-        match launched {
-            Ok(_) => self.window.close(),
-            Err(e) => {
-                self.problem.set(Some(Problem { title: "Offlet couldn't restart".into(), body: e.to_string(), locked: false }));
-            }
-        }
+    fn path(&self) -> Option<PathBuf> {
+        self.loading_path.borrow().clone().or_else(|| self.file_path())
+    }
+
+    fn is_blank(&self) -> bool {
+        self.page.with_untracked(|page| *page == Page::Start) && self.file.borrow().is_none()
+    }
+
+    fn needs_saving(&self) -> bool {
+        self.dirty.with_untracked(|dirty| *dirty) || self.saving.with_untracked(|saving| *saving)
     }
 }
 
