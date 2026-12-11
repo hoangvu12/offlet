@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
+use docx_edit::bridge::RenderEnv;
 use docx_edit::{
     DocUndoManager, EditCtx, EditingDoc, EngineSession, FormatPolicy, GeometryRead, ListKind, Loc,
     MergeDirection, ParaAttrDelta, ParaSelector, Position, RichRun, SegmentContent, StoryRange,
@@ -27,6 +28,7 @@ const BODY: &str = "body";
 const POSITION_KEYS: [&str; 4] = ["pmStart", "pmEnd", "docStart", "docEnd"];
 const OBJECT: u16 = 0xFFFC;
 const FIRST_PAGES: usize = 3;
+const CHUNK: usize = 2;
 
 pub struct Engine {
     engine: EngineSession,
@@ -38,6 +40,7 @@ pub struct Engine {
     patch: Option<Patch>,
     group: Option<Group>,
     stale: bool,
+    new_faces: bool,
     edits: Vec<Edit>,
     history: DocUndoManager,
     change: Option<Change>,
@@ -203,6 +206,7 @@ impl Engine {
             patch: None,
             group: None,
             stale: false,
+            new_faces: false,
             edits: Vec::new(),
             history,
             change: None,
@@ -229,27 +233,60 @@ impl Engine {
     }
 
     pub fn build_rest(&mut self) -> Result<bool, String> {
-        let unbuilt: Vec<usize> = (0..self.layout.list.pages.len())
-            .filter(|&page| self.layout.list.pages[page].unbuilt)
-            .collect();
+        self.build_pages(usize::MAX)
+    }
+
+    pub fn has_unbuilt(&self) -> bool {
+        self.engine.with_display_list(|list| list.pages.iter().any(|page| page.unbuilt)).unwrap_or(false)
+    }
+
+    fn build_pages(&mut self, limit: usize) -> Result<bool, String> {
+        let unbuilt: Vec<usize> = self
+            .engine
+            .with_display_list(|list| list.pages.iter().enumerate().filter(|(_, page)| page.unbuilt).map(|(index, _)| index).take(limit).collect())
+            .unwrap_or_default();
         if unbuilt.is_empty() {
             return Ok(false);
         }
         let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
         self.engine.build_display_pages_frame(&unbuilt, epoch)?;
         self.engine.set_display_window(None);
-        let list = self
+        let built = self
             .engine
-            .with_display_list(Clone::clone)
+            .with_display_list(|list| unbuilt.iter().map(|&index| list.pages[index].clone()).collect::<Vec<_>>())
             .ok_or("the display list is not built")?;
-        self.replace_list(list);
+        for (index, page) in unbuilt.into_iter().zip(built) {
+            self.layout.list.pages[index] = page;
+            self.unsent.pages.insert(index);
+        }
         Ok(true)
     }
 
-    fn replace_list(&mut self, list: DisplayList) {
+    fn replace_list(&mut self, mut list: DisplayList) {
+        let mut kept = BTreeSet::new();
+        for (index, (page, shown)) in list.pages.iter_mut().zip(&mut self.layout.list.pages).enumerate() {
+            if page.unbuilt && !shown.unbuilt {
+                std::mem::swap(page, shown);
+                kept.insert(index);
+            }
+        }
         let before = std::mem::replace(&mut self.layout.list, list);
-        let changed = self.layout.list.pages.iter().enumerate().filter(|(index, page)| before.pages.get(*index) != Some(page));
+        let changed = self.layout.list.pages.iter().enumerate().filter(|(index, page)| !kept.contains(index) && before.pages.get(*index) != Some(page));
         self.unsent.pages.extend(changed.map(|(index, _)| index));
+    }
+
+    pub fn settle(&mut self) -> Result<(), String> {
+        self.commit()?;
+        if !self.stale {
+            return self.build_pages(CHUNK).map(drop);
+        }
+        let page = self.selection.as_ref().and_then(|(_, head)| self.layout.caret(head)).map_or(0, |caret| caret.page_index);
+        self.engine.set_display_window(Some(page.saturating_sub(1)..page + 2));
+        self.engine.set_windowed_incremental_builds(true);
+        let laid = self.relayout();
+        self.engine.set_windowed_incremental_builds(false);
+        self.engine.set_display_window(None);
+        laid
     }
 
     pub fn prepare(&mut self) {
@@ -614,22 +651,73 @@ impl Engine {
 
     fn relayout(&mut self) -> Result<(), String> {
         let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
-        self.engine.apply_and_layout(BODY, epoch)?;
+        if self.new_faces {
+            self.engine.layout_document_with_regions_retained(&self.request.to_string())?;
+            self.engine.build_display_list_frame(&display_extras(&self.engine, &self.chains)?, epoch)?;
+            self.new_faces = false;
+        } else {
+            self.engine.apply_and_layout(BODY, epoch)?;
+        }
         self.snapshot()
     }
 
-    fn relayout_with_new_faces(&mut self) -> Result<(), String> {
+    fn restyle(&mut self, at: Option<&Loc>) -> Result<(), String> {
         let chains = font_chains(&self.engine.layout_font_requirements_json(&self.request.to_string())?)?;
-        if chains == self.chains {
-            return self.relayout();
+        if chains != self.chains {
+            self.request["measurement"]["fontChains"] = json!(chains);
+            self.measurement = serde_json::from_value(self.request["measurement"].clone()).map_err(|e| e.to_string())?;
+            self.chains = chains;
+            self.new_faces = true;
         }
-        self.request["measurement"]["fontChains"] = json!(chains);
-        self.measurement = serde_json::from_value(self.request["measurement"].clone()).map_err(|e| e.to_string())?;
-        self.chains = chains;
-        let epoch = self.engine.resident_caret_snapshot(None)?.frame_epoch;
-        self.engine.layout_document_with_regions_retained(&self.request.to_string())?;
-        self.engine.build_display_list_frame(&display_extras(&self.engine, &self.chains)?, epoch)?;
-        self.snapshot()
+        if at.is_some_and(|at| in_body(&at.story) && self.relower(at).is_some()) {
+            self.stale = true;
+            return Ok(());
+        }
+        self.relayout()
+    }
+
+    fn relower(&mut self, at: &Loc) -> Option<()> {
+        if !self.prepare_patch(&at.para) {
+            return None;
+        }
+        let env: RenderEnv = serde_json::from_value(self.request["renderEnv"].clone()).ok()?;
+        let (key, by_para) = match (&self.group, &self.patch) {
+            (Some(_), _) => (at.para.clone(), true),
+            (None, Some(patch)) => (patch.key.clone(), false),
+            (None, None) => return None,
+        };
+        let lowered = self
+            .engine
+            .with_lowered_story(BODY, &env, |blocks| {
+                let block = blocks.iter().find(|block| {
+                    let (id, para) = match block {
+                        LayoutBlock::Paragraph(paragraph) => (block_key(&json!(paragraph.id)), paragraph.para_id.clone()),
+                        LayoutBlock::Table(table) => (block_key(&json!(table.id)), None),
+                        _ => return false,
+                    };
+                    match by_para {
+                        true => para.unwrap_or(id) == key,
+                        false => id == key,
+                    }
+                })?;
+                serde_json::to_value(block).ok()
+            })
+            .ok()??;
+        let shown = match (&mut self.group, &mut self.patch) {
+            (Some(group), _) => {
+                let index = group.index(&at.para)?;
+                &mut group.blocks[index]
+            }
+            (None, Some(patch)) => {
+                let pointer = paragraph_pointer(&patch.block, &at.para)?;
+                patch.block.pointer_mut(&pointer)?
+            }
+            (None, None) => return None,
+        };
+        shown["runs"] = lowered.pointer(&paragraph_pointer(&lowered, &at.para)?)?["runs"].clone();
+        let index = self.layout.outline.find(at)?;
+        self.layout.outline.0[index].marks = story_texts(self.engine.doc(), &at.story).ok()?.remove(&at.para)?.marks;
+        self.repaint(0).ok()
     }
 
     fn snapshot(&mut self) -> Result<(), String> {
@@ -2090,6 +2178,7 @@ mod tests {
     use docx_layout::display_list::{DisplayPage, Primitive};
     use docx_layout::hit::VerticalDirection;
 
+    use super::formatting::Command;
     use super::{Change, ClipParagraph, Engine, Piece, iso_time};
 
     const WORDS: [&str; 12] = [
@@ -2350,6 +2439,69 @@ mod tests {
 
         while engine.undo(false).unwrap() {}
         assert_eq!(paragraphs(&mut engine), texts);
+    }
+
+    #[test]
+    fn a_new_font_is_patched_into_its_page_and_matches_a_full_relayout() {
+        let texts = [sentence(0, 40), sentence(1, 25), sentence(2, 40)];
+        let mut engine = Engine::open(&docx(&[texts.to_vec(), vec![sentence(3, 20)]])).unwrap();
+        engine.build_rest().unwrap();
+        let check = |engine: &mut Engine, label: &str| {
+            assert!(engine.has_pending(), "{label}: the edit took the slow path");
+            let patched = pages(engine);
+            engine.flush().unwrap();
+            assert!(patched == pages(engine), "{label}: the patched pages differ from the full relayout");
+        };
+        let end = texts[1].len() as u32;
+
+        engine.select(at(2, end), at(2, end));
+        engine.format(Command::Font("Georgia".to_owned())).unwrap();
+        engine.type_text(0, " typed after picking a font").unwrap();
+        check(&mut engine, "typing after picking a new font");
+
+        engine.select(at(1, 6), at(1, 11));
+        engine.format(Command::Font("Verdana".to_owned())).unwrap();
+        check(&mut engine, "a new font on a selected word");
+
+        engine.select(at(3, 0), at(3, 5));
+        engine.format(Command::Bold).unwrap();
+        engine.format(Command::Size(20.)).unwrap();
+        check(&mut engine, "bold and a larger size on a selected word");
+    }
+
+    #[test]
+    fn a_key_between_pause_steps_is_kept_and_the_pages_end_as_a_full_relayout() {
+        let texts: Vec<Vec<String>> = (0..8).map(|page| (0..4).map(|line| sentence(page * 4 + line, 60)).collect()).collect();
+        let edit = |engine: &mut Engine, between: &mut dyn FnMut(&mut Engine)| {
+            engine.build_rest().unwrap();
+            engine.select(at(2, 10), at(2, 10));
+            engine.enter().unwrap();
+            between(engine);
+            let (_, head) = engine.selection().unwrap().clone();
+            engine.insert(&head, "Q").unwrap();
+        };
+        let mut full = Engine::open(&docx(&texts)).unwrap();
+        edit(&mut full, &mut |_| {});
+        full.flush().unwrap();
+        full.build_rest().unwrap();
+
+        let mut engine = Engine::open(&docx(&texts)).unwrap();
+        edit(&mut engine, &mut |engine| {
+            engine.settle().unwrap();
+            assert!(engine.has_unbuilt(), "the pause built every page in one step");
+            assert!(pages(engine).iter().all(|page| !page.unbuilt), "a page went blank while the pause builds it");
+        });
+        assert!(engine.has_pending(), "the key took the slow path");
+        while engine.has_pending() || engine.has_unbuilt() {
+            engine.settle().unwrap();
+        }
+
+        let shown: String = pages(&engine).iter().flat_map(|page| &page.primitives).filter_map(|primitive| match primitive {
+            Primitive::GlyphRun(run) => Some(run.text.as_str()),
+            _ => None,
+        }).collect();
+        assert!(shown.contains('Q'), "the key is not on the pages");
+        assert!(pages(&engine) == pages(&full), "the settled pages differ from a full relayout");
     }
 
     #[test]

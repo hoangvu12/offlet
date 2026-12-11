@@ -301,6 +301,7 @@ impl Engine {
         let (from, to) = if self.layout.order(&anchor, &head).is_le() { (anchor, head) } else { (head, anchor) };
         let ctx = edit_ctx();
         let doc = self.engine.doc();
+        let mut one_paragraph = None;
         if command.applied(&Marks::default()).is_some() {
             let around = if from == to { self.layout.word_around(&from) } else { Some((from.clone(), to)) };
             let Some((from, to)) = around else {
@@ -315,6 +316,7 @@ impl Engine {
                 (None, Command::Font(font)) => self.set_font(&range, font)?,
                 (None, _) => doc.format_range(&ctx, range, &command.patch()).map(drop).map_err(|e| e.to_string())?,
             }
+            one_paragraph = (from.story == to.story && from.para == to.para).then_some(from);
         } else {
             let ids = self.layout.paragraphs_between(&from, &to);
             let first = ids.first().ok_or("no paragraph is selected")?.clone();
@@ -359,7 +361,7 @@ impl Engine {
             }
         }
         self.change = Some(Change::Edited);
-        self.relayout_with_new_faces()
+        self.restyle(one_paragraph.as_ref())
     }
 
     pub(super) fn mark_typed(&mut self, from: &Loc, to: &Loc) -> Result<(), String> {
@@ -370,13 +372,13 @@ impl Engine {
         if delta.is_empty() && font.is_none() {
             return Ok(());
         }
-        self.flush()?;
+        self.commit()?;
         let range = StoryRange::new(from.story.clone(), self.locate(from)?.index, self.locate(to)?.index);
         self.engine.doc().format_range(&edit_ctx(), range.clone(), &delta).map_err(|e| e.to_string())?;
         if let Some(font) = font {
             self.set_font(&range, &font)?;
         }
-        self.relayout_with_new_faces()
+        self.restyle(Some(from))
     }
 
     fn set_font(&self, range: &StoryRange, font: &str) -> Result<(), String> {

@@ -71,12 +71,13 @@ impl Host {
                 }
                 engine.prepare();
                 loop {
-                    let mut results = match inbox.recv_timeout(PAUSE) {
+                    let building = !engine.has_pending() && engine.has_unbuilt();
+                    let mut results = match inbox.recv_timeout(if building { Duration::ZERO } else { PAUSE }) {
                         Ok(job) => {
                             done += 1;
                             vec![job(&mut engine)]
                         }
-                        Err(RecvTimeoutError::Timeout) if engine.has_pending() => vec![engine.flush()],
+                        Err(RecvTimeoutError::Timeout) if building || engine.has_pending() => vec![engine.settle()],
                         Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
