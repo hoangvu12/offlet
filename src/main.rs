@@ -34,6 +34,7 @@ mod ui;
 mod update;
 mod xlsx {
     pub mod clipboard;
+    pub mod csv;
     pub mod entry;
     pub mod find;
     pub mod format;
