@@ -5,7 +5,7 @@ use zgx::canvas::Path;
 use zgx::compose::prelude::*;
 use zgx::cursor::Cursor;
 use zgx::input::{EventPhase, InputEvent, Key, PointerButton};
-use zgx::scene::{BoxShadow, CanvasView, Color, Rect, Transform};
+use zgx::scene::{BoxShadow, Color, Rect, Transform};
 use zgx::style::ObjectFit;
 use zgx::theme::Themes;
 
@@ -63,6 +63,7 @@ fn runs(boxes: &[[f32; 4]]) -> Vec<[f32; 4]> {
 
 fn paint_marks(canvas: &mut Canvas, viewer: &Viewer, width: f32, p: &Palette) {
     let zoom = viewer.zoom();
+    let (sx, sy) = viewer.scroll.get();
     let hit = viewer.hit.get();
     for page in 0..viewer.page_count() {
         let hits = viewer.hits_on(page);
@@ -74,7 +75,7 @@ fn paint_marks(canvas: &mut Canvas, viewer: &Viewer, width: f32, p: &Palette) {
         let k = frame.w / pw;
         let mut mark = |boxes: &[[f32; 4]], fill: Color| {
             for b in runs(boxes) {
-                canvas.fill(Path::rectangle(Rect::new(frame.x + b[0] * k, frame.y + b[1] * k, b[2] * k, b[3] * k)), fill);
+                canvas.fill(Path::rectangle(Rect::new(frame.x - sx + b[0] * k, frame.y - sy + b[1] * k, b[2] * k, b[3] * k)), fill);
             }
         };
         viewer.page_text(page, |text| {
@@ -151,18 +152,11 @@ pub fn pages(viewer: &Viewer, themes: Rc<Themes>) -> View {
             viewer.revision.get();
             viewer.selection.get();
             viewer.viewport.set((w, h));
-            let (sx, sy) = viewer.scroll.with_untracked(|s| *s);
+            let (sx, sy) = viewer.scroll.get();
             viewer.scroll_to(sx, sy);
             let mut canvas = Canvas::new();
             paint_marks(&mut canvas, &viewer, w, &theme::current(&themes));
             canvas
-        }
-    };
-    let marks_view = {
-        let viewer = viewer.clone();
-        move || {
-            let (sx, sy) = viewer.scroll.get();
-            CanvasView { x: -sx, y: -sy, scale: 1. }
         }
     };
     let shown = {
@@ -317,7 +311,7 @@ pub fn pages(viewer: &Viewer, themes: Rc<Themes>) -> View {
         .h_full()
         .overflow_hidden()
         .child(keyed(shown, sheets).absolute().left(0.).top(0.).w_full().h_full().pointer_events(false))
-        .child(canvas(marks).canvas_view(marks_view).absolute().left(0.).top(0.).w_full().h_full().pointer_events(false))
+        .child(canvas(marks).absolute().left(0.).top(0.).w_full().h_full().pointer_events(false))
         .child(bar(true))
         .child(bar(false))
         .focusable(true)
